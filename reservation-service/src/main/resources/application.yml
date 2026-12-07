@@ -9,12 +9,32 @@ spring:
     username: ${DB_USER:reservation}
     password: ${DB_PASSWORD:change-me}
   jpa:
+    # pas de session JPA étendue à la requête HTTP : chaque lecture voit l'état validé en base
+    open-in-view: false
     hibernate.ddl-auto: validate
     properties:
       hibernate:
         dialect: org.hibernate.dialect.PostgreSQLDialect
   flyway:
     enabled: true
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9094}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      acks: all
+      properties:
+        enable.idempotence: true
+        max.block.ms: 5000
+        request.timeout.ms: 5000
+        delivery.timeout.ms: 10000
+    consumer:
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+    listener:
+      missing-topics-fatal: false
 
 room:
   grpc:
@@ -28,6 +48,30 @@ room:
 
 billing:
   soap-uri: ${BILLING_SOAP_URI:http://billing-service:8083/ws}
+  connect-timeout-ms: ${BILLING_CONNECT_TIMEOUT_MS:2000}
+  read-timeout-ms: ${BILLING_READ_TIMEOUT_MS:3000}
+  # Innovation 5 : reprise automatique des demandes de facturation EN_ATTENTE
+  retry:
+    initial-delay-ms: ${BILLING_RETRY_INITIAL_DELAY_MS:5000}
+    interval-ms: ${BILLING_RETRY_INTERVAL_MS:5000}
+    base-backoff-seconds: ${BILLING_RETRY_BASE_BACKOFF_SECONDS:5}   # 5 s, 10 s, 20 s, 40 s...
+    max-backoff-seconds: ${BILLING_RETRY_MAX_BACKOFF_SECONDS:60}    # ... plafonné à 60 s
+    lease-seconds: 30
+
+# Outbox -> Kafka (topic hotel.events)
+outbox:
+  relay-interval-ms: ${OUTBOX_RELAY_INTERVAL_MS:500}
+
+# Innovation 2 : liste d'attente
+waitlist:
+  offer-ttl-seconds: ${WAITLIST_OFFER_TTL_SECONDS:900}   # durée de validité d'une proposition
+  expiry-check-interval-ms: 5000
+  consumer-group: reservation-waitlist
+
+# Niveau de fidélité (priorité en liste d'attente) : séjours confirmés
+loyalty:
+  silver-min-stays: 2
+  gold-min-stays: 5
 
 resilience4j:
   circuitbreaker:
@@ -35,8 +79,10 @@ resilience4j:
       billing:
         sliding-window-size: 10
         failure-rate-threshold: 50
+        minimum-number-of-calls: 3
         wait-duration-in-open-state: 15s
         permitted-number-of-calls-in-half-open-state: 3
+        automatic-transition-from-open-to-half-open-enabled: true
   timelimiter:
     instances:
       billing:

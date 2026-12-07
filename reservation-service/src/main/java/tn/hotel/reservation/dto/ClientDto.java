@@ -17,4 +17,7 @@ public class ClientDto {
     private String lastName;
     private String email;
     private String phone;
+    /** BRONZE, ARGENT, OR : calculé à partir des séjours confirmés. */
+    private String loyaltyTier;
+    private Long confirmedStays;
 }

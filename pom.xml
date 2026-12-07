@@ -16,6 +16,7 @@
         <module>room-service</module>
         <module>billing-service</module>
         <module>reservation-service</module>
+        <module>dashboard-service</module>
     </modules>
 
     <properties>

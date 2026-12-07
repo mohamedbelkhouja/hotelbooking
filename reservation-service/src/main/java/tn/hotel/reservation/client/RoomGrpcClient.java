@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 
 @Slf4j
 @Component
@@ -65,18 +66,45 @@ public class RoomGrpcClient {
                 .setCheckOut(checkOut.toString())
                 .build();
 
+        return callWithRetry("CheckAvailability", stub -> stub.checkAvailability(request));
+    }
+
+    /**
+     * Bloque la chambre pour la réservation (atomique côté room-service).
+     * Idempotent par reservationId : les nouvelles tentatives ne créent pas de doublon.
+     */
+    public ReserveRoomResponse reserveRoom(String reservationId, String roomId, LocalDate checkIn, LocalDate checkOut) {
+        ReserveRoomRequest request = ReserveRoomRequest.newBuilder()
+                .setReservationId(reservationId)
+                .setRoomId(roomId)
+                .setCheckIn(checkIn.toString())
+                .setCheckOut(checkOut.toString())
+                .build();
+
+        return callWithRetry("ReserveRoom", stub -> stub.reserveRoom(request));
+    }
+
+    /** Libère la chambre bloquée par la réservation. Idempotent. */
+    public ReleaseRoomResponse releaseRoom(String reservationId) {
+        ReleaseRoomRequest request = ReleaseRoomRequest.newBuilder()
+                .setReservationId(reservationId)
+                .build();
+
+        return callWithRetry("ReleaseRoom", stub -> stub.releaseRoom(request));
+    }
+
+    /** Appel unaire avec deadline par tentative et retry avec backoff exponentiel. */
+    private <T> T callWithRetry(String rpcName, Function<RoomServiceGrpc.RoomServiceBlockingStub, T> call) {
         long currentBackoff = initialBackoffMs;
         StatusRuntimeException lastException = null;
 
         for (int attempt = 1; attempt <= maxAttempts; attempt++) {
             try {
                 initChannel();
-                return blockingStub
-                        .withDeadlineAfter(deadlineMs, TimeUnit.MILLISECONDS)
-                        .checkAvailability(request);
+                return call.apply(blockingStub.withDeadlineAfter(deadlineMs, TimeUnit.MILLISECONDS));
             } catch (StatusRuntimeException e) {
                 lastException = e;
-                log.warn("CheckAvailability attempt {}/{} failed: {}", attempt, maxAttempts, e.getMessage());
+                log.warn("{} attempt {}/{} failed: {}", rpcName, attempt, maxAttempts, e.getMessage());
                 if (attempt < maxAttempts) {
                     try {
                         Thread.sleep(currentBackoff);
@@ -89,7 +117,7 @@ public class RoomGrpcClient {
             }
         }
 
-        log.error("Failed to connect to room-service after {} attempts: {}", maxAttempts, lastException != null ? lastException.getMessage() : "Unknown");
+        log.error("{} failed on room-service after {} attempts: {}", rpcName, maxAttempts, lastException != null ? lastException.getMessage() : "Unknown");
         throw new ServiceUnavailableException("room-service is unavailable (timeout or connection error): " +
                 (lastException != null ? lastException.getMessage() : ""));
     }
@@ -114,14 +142,7 @@ public class RoomGrpcClient {
                     .streamAvailableRooms(builder.build());
 
             while (roomIterator.hasNext()) {
-                Room r = roomIterator.next();
-                result.add(RoomDto.builder()
-                        .id(r.getId())
-                        .number(r.getNumber())
-                        .type(RoomType.valueOf(r.getType()))
-                        .capacity(r.getCapacity())
-                        .pricePerNight(r.getPricePerNight())
-                        .build());
+                result.add(RoomMapper.toRoomDto(roomIterator.next()));
             }
             return result;
         } catch (StatusRuntimeException e) {
@@ -131,6 +152,11 @@ public class RoomGrpcClient {
             log.error("Unexpected error streaming rooms", e);
             throw new ServiceUnavailableException("Failed to stream available rooms: " + e.getMessage());
         }
+    }
+
+    /** Recommandation de chambres (RPC unaire, même deadline et même politique de retry). */
+    public RecommendationResponse recommendRooms(RecommendationRequest request) {
+        return callWithRetry("RecommendRooms", stub -> stub.recommendRooms(request));
     }
 
     @PreDestroy

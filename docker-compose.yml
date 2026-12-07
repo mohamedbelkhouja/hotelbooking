@@ -8,6 +8,7 @@ services:
     ports: ["8080:8080"]
     environment:
       RESERVATION_SERVICE_URL: http://reservation-service:8081
+      DASHBOARD_SERVICE_URL: http://dashboard-service:8084
       RATE_LIMIT_REPLENISH: "10"
       RATE_LIMIT_BURST: "20"
       SPRING_DATA_REDIS_HOST: redis
@@ -15,6 +16,7 @@ services:
     depends_on:
       reservation-service: { condition: service_healthy }
       redis: { condition: service_started }
+      dashboard-service: { condition: service_started }
     networks: [hotel-net]
 
   reservation-service:
@@ -31,8 +33,11 @@ services:
       ROOM_GRPC_PORT: 9090
       ROOM_GRPC_DEADLINE_MS: 2000
       BILLING_SOAP_URI: http://billing-service:8083/ws
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      WAITLIST_OFFER_TTL_SECONDS: ${WAITLIST_OFFER_TTL_SECONDS:-900}
     depends_on:
       reservation-db: { condition: service_healthy }
+      kafka: { condition: service_healthy }
       room-service: { condition: service_started }
       billing-service: { condition: service_started }
     healthcheck:
@@ -69,6 +74,52 @@ services:
       DB_PASSWORD: ${BILLING_DB_PASSWORD}
     depends_on:
       billing-db: { condition: service_healthy }
+    networks: [hotel-net]
+
+  dashboard-service:
+    build:
+      context: .
+      dockerfile: dashboard-service/Dockerfile
+    ports: ["8084:8084"]
+    environment:
+      SERVER_PORT: 8084
+      ROOM_GRPC_HOST: room-service
+      ROOM_GRPC_PORT: 9090
+      RESERVATION_API_URL: http://reservation-service:8081
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    depends_on:
+      kafka: { condition: service_healthy }
+      room-service: { condition: service_started }
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8084/dashboard/actuator/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks: [hotel-net]
+
+  kafka:
+    image: apache/kafka:3.8.0
+    ports: ["9094:9094"]
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:9094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:9094
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_NUM_PARTITIONS: 3
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 15s
     networks: [hotel-net]
 
   reservation-db:

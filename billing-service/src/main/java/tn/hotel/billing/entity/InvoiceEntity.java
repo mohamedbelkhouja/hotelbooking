@@ -23,7 +23,7 @@ public class InvoiceEntity {
     @Column(name = "invoice_id", nullable = false, unique = true, length = 64)
     private String invoiceId;
 
-    @Column(name = "reservation_id", nullable = false, length = 36)
+    @Column(name = "reservation_id", nullable = false, unique = true, length = 36)
     private String reservationId;
 
     @Column(name = "client_id", nullable = false, length = 36)

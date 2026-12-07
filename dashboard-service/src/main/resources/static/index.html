@@ -1,0 +1,538 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HotelBooking · Occupation en temps réel</title>
+<style>
+  .viz-root {
+    color-scheme: light;
+    --page: #f9f9f9;
+    --surface-1: #ffffff;
+    --text-primary: #191919;
+    --text-secondary: #666666;
+    --grid: #e7e7e7;
+    --axis: #c2c2c2;
+    --border: rgba(11, 11, 11, 0.10);
+    --series-1: #257de0;
+    --series-1-hover: #519ced;
+    --track: #cce3fd;
+    --good: #0aac23;
+    --good-text: #006c10;
+    --warning: #fbb315;
+    --critical: #dc3c3d;
+    --ghost: rgba(11, 11, 11, 0.04);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:where(:not([data-theme="light"])) .viz-root {
+      color-scheme: dark;
+      --page: #0b0b0b;
+      --surface-1: #191919;
+      --text-primary: #efefef;
+      --text-secondary: #9c9c9c;
+      --grid: #303030;
+      --axis: #474747;
+      --border: rgba(255, 255, 255, 0.10);
+      --series-1: #338ced;
+      --series-1-hover: #6aabf1;
+      --track: #0f4a96;
+      --good-text: #53c556;
+      --ghost: rgba(255, 255, 255, 0.05);
+    }
+  }
+  :root[data-theme="dark"] .viz-root {
+    color-scheme: dark;
+    --page: #0b0b0b;
+    --surface-1: #191919;
+    --text-primary: #efefef;
+    --text-secondary: #9c9c9c;
+    --grid: #303030;
+    --axis: #474747;
+    --border: rgba(255, 255, 255, 0.10);
+    --series-1: #338ced;
+    --series-1-hover: #6aabf1;
+    --track: #0f4a96;
+    --good-text: #53c556;
+    --ghost: rgba(255, 255, 255, 0.05);
+  }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body.viz-root {
+    background: var(--page);
+    color: var(--text-primary);
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  main { max-width: 1180px; margin: 0 auto; padding: 24px 20px 40px; }
+
+  header { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 20px; }
+  h1 { font-size: 22px; font-weight: 600; margin: 0 0 2px; }
+  .subtitle { color: var(--text-secondary); margin: 0; }
+  .live { display: inline-flex; align-items: center; gap: 8px; color: var(--text-secondary); font-size: 13px; }
+  .live .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--axis); }
+  .live.on .dot { background: var(--good); }
+  .live.off .dot { background: var(--critical); }
+  .theme-toggle {
+    font: inherit; font-size: 13px; color: var(--text-secondary); background: var(--surface-1);
+    border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; cursor: pointer;
+  }
+
+  .banner {
+    display: none; border: 1px solid var(--border); border-left: 3px solid var(--critical);
+    background: var(--surface-1); border-radius: 8px; padding: 10px 14px; margin-bottom: 16px;
+  }
+  .banner.show { display: block; }
+  .banner strong { display: block; margin-bottom: 2px; }
+  .banner ul { margin: 0; padding-left: 18px; color: var(--text-secondary); }
+
+  .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 18px 20px; }
+  .card h2 { font-size: 15px; font-weight: 600; margin: 0; }
+  .card .card-sub { color: var(--text-secondary); font-size: 13px; margin: 2px 0 14px; }
+  .card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+
+  .top { display: grid; grid-template-columns: minmax(240px, 1fr) 3fr; gap: 16px; margin-bottom: 16px; }
+  .hero .label { color: var(--text-secondary); font-size: 13px; }
+  .hero .value { font-size: 56px; font-weight: 600; line-height: 1.05; margin: 6px 0 4px; }
+  .hero .detail { color: var(--text-secondary); font-size: 13px; }
+  .tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+  @media (max-width: 560px) { .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .tile .label { color: var(--text-secondary); font-size: 13px; }
+  .tile .value { font-size: 28px; font-weight: 600; margin-top: 4px; }
+  .tile .note { color: var(--text-secondary); font-size: 12px; margin-top: 2px; }
+
+  .grid2 { display: grid; grid-template-columns: 2fr 1fr; gap: 16px; margin-bottom: 16px; }
+  .grid2b { display: grid; grid-template-columns: 3fr 2fr; gap: 16px; }
+  @media (max-width: 900px) { .top, .grid2, .grid2b { grid-template-columns: 1fr; } }
+
+  .chart-wrap { position: relative; }
+  .chart-wrap svg { display: block; width: 100%; height: auto; overflow: visible; }
+  .chart-wrap .band { fill: transparent; cursor: default; outline: none; }
+  .chart-wrap .band:hover + .bar, .chart-wrap .band:focus + .bar { fill: var(--series-1-hover); }
+  .chart-wrap .band:focus-visible { stroke: var(--text-secondary); stroke-width: 1; }
+  .tick { fill: var(--text-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .val { fill: var(--text-primary); font-size: 11px; font-weight: 600; }
+  .tooltip {
+    position: absolute; pointer-events: none; opacity: 0; transition: opacity .08s;
+    background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, .12); padding: 8px 10px; font-size: 12px; white-space: nowrap; z-index: 5;
+  }
+  .tooltip.show { opacity: 1; }
+  .tooltip .tv { font-size: 15px; font-weight: 600; color: var(--text-primary); }
+  .tooltip .tl { color: var(--text-secondary); }
+  .tooltip .key { display: inline-block; width: 10px; height: 2px; background: var(--series-1); vertical-align: middle; margin-right: 6px; }
+
+  .linkbtn {
+    font: inherit; font-size: 13px; color: var(--text-secondary); background: none; border: 1px solid var(--border);
+    border-radius: 6px; padding: 3px 9px; cursor: pointer; white-space: nowrap;
+  }
+  .linkbtn:hover { background: var(--ghost); }
+
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { text-align: left; color: var(--text-secondary); font-weight: 500; padding: 6px 8px; border-bottom: 1px solid var(--grid); }
+  td { padding: 7px 8px; border-bottom: 1px solid var(--grid); vertical-align: top; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .muted { color: var(--text-secondary); }
+  .empty { color: var(--text-secondary); padding: 12px 0; }
+  .data-table { display: none; margin-top: 12px; }
+  .data-table.show { display: table; }
+
+  .meter-row { margin-bottom: 14px; }
+  .meter-row .meter-label { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 5px; }
+  .meter-row .meter-label span:last-child { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+  .meter { height: 8px; border-radius: 4px; background: var(--track); overflow: hidden; }
+  .meter > div { height: 100%; border-radius: 4px; background: var(--series-1); transition: width .3s; }
+
+  .status { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+  .tile .status { white-space: normal; align-items: flex-start; }
+  .tile .status svg { margin-top: 2px; }
+  .status svg { flex: none; }
+
+  .feed { list-style: none; margin: 0; padding: 0; max-height: 420px; overflow: auto; }
+  .feed li { display: grid; grid-template-columns: 62px 1fr; gap: 8px; padding: 7px 0; border-bottom: 1px solid var(--grid); font-size: 13px; }
+  .feed li.fresh { animation: fresh 1.6s ease-out; }
+  @keyframes fresh { from { background: var(--ghost); } to { background: transparent; } }
+  .feed time { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+  .feed .type { display: block; color: var(--text-secondary); font-size: 11px; letter-spacing: .02em; }
+
+  .defs { margin-top: 18px; color: var(--text-secondary); font-size: 12px; }
+  .defs dt { display: inline; font-weight: 600; }
+  .defs dd { display: inline; margin: 0 14px 0 4px; }
+  .refreshing { opacity: .55; transition: opacity .2s; }
+</style>
+</head>
+<body class="viz-root">
+<main>
+  <header>
+    <div>
+      <h1>Occupation en temps réel</h1>
+      <p class="subtitle" id="subtitle">HotelBooking · données réelles de room-service et reservation-service</p>
+    </div>
+    <div style="display:flex; gap:12px; align-items:center;">
+      <span class="live" id="live" role="status" aria-live="polite"><span class="dot"></span><span id="live-text">Connexion…</span></span>
+      <button class="theme-toggle" id="theme" type="button">Thème</button>
+    </div>
+  </header>
+
+  <div class="banner" id="banner" role="alert">
+    <strong>Certaines sources ne répondent pas : les dernières valeurs réelles connues sont affichées.</strong>
+    <ul id="banner-list"></ul>
+  </div>
+
+  <section class="top" id="frame">
+    <div class="card hero">
+      <div class="label">Taux d'occupation ce soir</div>
+      <div class="value" id="hero">–</div>
+      <div class="detail" id="hero-detail"></div>
+    </div>
+    <div class="tiles">
+      <div class="card tile"><div class="label">Chambres au total</div><div class="value" id="t-total">–</div><div class="note">catalogue room-service</div></div>
+      <div class="card tile"><div class="label">Disponibles ce soir</div><div class="value" id="t-available">–</div><div class="note">aucun blocage cette nuit</div></div>
+      <div class="card tile"><div class="label">Occupées ce soir</div><div class="value" id="t-occupied">–</div><div class="note">séjour couvrant cette nuit</div></div>
+      <div class="card tile"><div class="label">Réservées</div><div class="value" id="t-upcoming">–</div><div class="note" id="t-upcoming-note">arrivée prévue</div></div>
+      <div class="card tile"><div class="label">Liste d'attente</div><div class="value" id="t-waitlist">–</div><div class="note" id="t-waitlist-note"></div></div>
+      <div class="card tile"><div class="label">Factures en attente</div><div class="value" id="t-invoices">–</div><div class="note" id="t-invoices-note"></div></div>
+    </div>
+  </section>
+
+  <section class="grid2">
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <h2>Évolution des disponibilités</h2>
+          <p class="card-sub" id="chart-sub">Chambres disponibles par nuit</p>
+        </div>
+        <button class="linkbtn" id="toggle-table" type="button" aria-expanded="false" aria-controls="avail-table">Voir le tableau</button>
+      </div>
+      <div class="chart-wrap" id="chart">
+        <div class="tooltip" id="tooltip" role="presentation"></div>
+      </div>
+      <table class="data-table" id="avail-table">
+        <thead><tr><th>Nuit du</th><th class="num">Disponibles</th><th class="num">Bloquées</th><th class="num">Occupation</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <div class="card">
+      <h2>Occupation par catégorie</h2>
+      <p class="card-sub">Chambres occupées ce soir / total de la catégorie</p>
+      <div id="meters"></div>
+    </div>
+  </section>
+
+  <section class="grid2b">
+    <div class="card">
+      <h2>Réservations récentes</h2>
+      <p class="card-sub">Prix figé à la réservation : prix initial → prix ajusté</p>
+      <div style="overflow-x:auto;">
+        <table id="recent">
+          <thead><tr><th>Créée</th><th>Chambre</th><th>Séjour</th><th>Statut</th><th class="num">Prix / nuit</th><th>Facture</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Événements métier</h2>
+      <p class="card-sub">Flux Kafka <code>hotel.events</code>, le plus récent en haut</p>
+      <ul class="feed" id="feed"></ul>
+    </div>
+  </section>
+
+  <dl class="defs">
+    <dt>Occupée</dt><dd>un blocage actif couvre la nuit (réservation créée, confirmée ou proposition de liste d'attente).</dd>
+    <dt>Réservée</dt><dd>libre ce soir, arrivée prévue dans l'horizon affiché.</dd>
+    <dt>Disponible</dt><dd>total − occupées ce soir.</dd>
+  </dl>
+</main>
+
+<script>
+(() => {
+  'use strict';
+  const $ = (id) => document.getElementById(id);
+  const SVG = 'http://www.w3.org/2000/svg';
+  const fmtInt = new Intl.NumberFormat('fr-FR');
+  const fmtMoney = new Intl.NumberFormat('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const fmtPct = (r) => Math.round(r * 100) + ' %';
+  const dayFmt = new Intl.DateTimeFormat('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' });
+  const timeFmt = new Intl.DateTimeFormat('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const shortDate = (iso) => dayFmt.format(new Date(iso + 'T00:00:00'));
+
+  let current = null;
+  const seenEvents = new Set();
+
+  // ---------- thème
+  $('theme').addEventListener('click', () => {
+    const root = document.documentElement;
+    const dark = root.dataset.theme
+      ? root.dataset.theme === 'dark'
+      : matchMedia('(prefers-color-scheme: dark)').matches;
+    root.dataset.theme = dark ? 'light' : 'dark';
+  });
+
+  // ---------- helpers DOM (textContent uniquement : les données viennent d'API)
+  function el(tag, attrs, text) {
+    const n = document.createElement(tag);
+    if (attrs) for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+    if (text !== undefined && text !== null) n.textContent = text;
+    return n;
+  }
+  function svgEl(tag, attrs) {
+    const n = document.createElementNS(SVG, tag);
+    for (const [k, v] of Object.entries(attrs || {})) n.setAttribute(k, v);
+    return n;
+  }
+  function setText(id, text) { $(id).textContent = text; }
+
+  const ICONS = {
+    good: '<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="var(--good)"/><path d="M4.8 8.2l2.1 2.1 4.3-4.6" stroke="#fff" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    warning: '<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5l7 12.5H1z" fill="var(--warning)"/><path d="M8 6v3.6" stroke="#0b0b0b" stroke-width="1.6" stroke-linecap="round"/><circle cx="8" cy="11.8" r=".9" fill="#0b0b0b"/></svg>',
+    critical: '<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="var(--critical)"/><path d="M5.5 5.5l5 5M10.5 5.5l-5 5" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/></svg>'
+  };
+  function status(kind, label) {
+    const s = el('span', { class: 'status' });
+    if (kind) s.insertAdjacentHTML('afterbegin', ICONS[kind]); // icône statique, pas de donnée
+    s.appendChild(document.createTextNode(label));
+    return s;
+  }
+
+  // ---------- chiffres
+  function renderFigures(s) {
+    const o = s.occupancy;
+    if (o) {
+      setText('hero', fmtPct(o.occupancyRate));
+      setText('hero-detail', `${o.occupiedRooms} chambre(s) occupée(s) sur ${o.totalRooms} · nuit du ${shortDate(o.date)}`);
+      setText('t-total', fmtInt.format(o.totalRooms));
+      setText('t-available', fmtInt.format(o.availableRooms));
+      setText('t-occupied', fmtInt.format(o.occupiedRooms));
+      setText('t-upcoming', fmtInt.format(o.upcomingReservedRooms));
+      setText('t-upcoming-note', `arrivée dans les ${o.daily.length} prochains jours`);
+    }
+    if (s.waitlist) {
+      setText('t-waitlist', fmtInt.format(s.waitlist.waiting + s.waitlist.offersPending));
+      setText('t-waitlist-note', `${s.waitlist.waiting} en attente · ${s.waitlist.offersPending} proposition(s) en cours`);
+    }
+    if (s.invoices) {
+      setText('t-invoices', fmtInt.format(s.invoices.pendingCount));
+      const state = s.invoices.circuitBreakerState;
+      const note = $('t-invoices-note');
+      note.replaceChildren(state === 'CLOSED'
+        ? status('good', 'billing joignable (circuit fermé)')
+        : status(state === 'OPEN' ? 'critical' : 'warning',
+                 state === 'OPEN' ? 'billing indisponible (circuit ouvert)' : 'billing en test (circuit demi-ouvert)'));
+    }
+  }
+
+  // ---------- graphique en colonnes : disponibilités par nuit (une seule série)
+  function renderChart(o) {
+    const wrap = $('chart');
+    const tooltip = $('tooltip');
+    wrap.querySelectorAll('svg').forEach((n) => n.remove());
+    if (!o || !o.daily.length) return;
+    setText('chart-sub', `Chambres disponibles par nuit, ${o.daily.length} prochaines nuits (sur ${o.totalRooms})`);
+
+    const W = Math.max(320, wrap.clientWidth || 640);
+    const H = 240;
+    const m = { top: 18, right: 8, bottom: 34, left: 32 };
+    const iw = W - m.left - m.right;
+    const ih = H - m.top - m.bottom;
+    const max = Math.max(1, o.totalRooms);
+    const y = (v) => m.top + ih - (v / max) * ih;
+    const band = iw / o.daily.length;
+    const bw = Math.min(24, band * 0.6);
+
+    const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img',
+      'aria-label': 'Chambres disponibles par nuit. Valeurs détaillées dans le tableau.' });
+
+    // grille & ticks (nombres ronds)
+    const step = max <= 6 ? 1 : max <= 12 ? 2 : Math.ceil(max / 5);
+    for (let v = 0; v <= max; v += step) {
+      const yy = y(v);
+      svg.appendChild(svgEl('line', { x1: m.left, x2: W - m.right, y1: yy, y2: yy,
+        stroke: v === 0 ? 'var(--axis)' : 'var(--grid)', 'stroke-width': 1, 'shape-rendering': 'crispEdges' }));
+      const t = svgEl('text', { x: m.left - 8, y: yy + 4, 'text-anchor': 'end', class: 'tick' });
+      t.textContent = fmtInt.format(v);
+      svg.appendChild(t);
+    }
+
+    // étiquettes sélectives : première nuit et minimum
+    const minVal = Math.min(...o.daily.map((d) => d.availableRooms));
+    const minIdx = o.daily.findIndex((d) => d.availableRooms === minVal);
+    const labelEvery = Math.ceil(o.daily.length / Math.max(1, Math.floor(iw / 64)));
+
+    o.daily.forEach((d, i) => {
+      const cx = m.left + band * i + band / 2;
+      const x = cx - bw / 2;
+      const top = y(d.availableRooms);
+      const h = m.top + ih - top;
+
+      // zone de survol = toute la colonne (plus grande que la barre)
+      const hit = svgEl('rect', { x: m.left + band * i, y: m.top, width: band, height: ih, class: 'band',
+        tabindex: 0, 'aria-label': `${shortDate(d.date)} : ${d.availableRooms} disponible(s) sur ${o.totalRooms}` });
+      svg.appendChild(hit);
+
+      // barre : extrémité arrondie 4px, carrée sur la ligne de base
+      let bar;
+      if (h > 0) {
+        const r = Math.min(4, h, bw / 2);
+        bar = svgEl('path', { class: 'bar', fill: 'var(--series-1)', 'pointer-events': 'none',
+          d: `M${x},${top + h} V${top + r} Q${x},${top} ${x + r},${top} H${x + bw - r} Q${x + bw},${top} ${x + bw},${top + r} V${top + h} Z` });
+      } else {
+        bar = svgEl('rect', { class: 'bar', x, y: top, width: bw, height: 0, fill: 'var(--series-1)' });
+      }
+      svg.appendChild(bar);
+
+      if (i === 0 || i === minIdx) {
+        const v = svgEl('text', { x: cx, y: top - 6, 'text-anchor': 'middle', class: 'val' });
+        v.textContent = fmtInt.format(d.availableRooms);
+        svg.appendChild(v);
+      }
+      if (i % labelEvery === 0) {
+        const t = svgEl('text', { x: cx, y: H - m.bottom + 16, 'text-anchor': 'middle', class: 'tick' });
+        t.textContent = shortDate(d.date);
+        svg.appendChild(t);
+      }
+
+      const show = () => {
+        tooltip.replaceChildren(
+          el('div', { class: 'tv' }, `${d.availableRooms} disponible(s)`),
+          el('div', { class: 'tl' }, shortDate(d.date)),
+          (() => { const r = el('div', { class: 'tl' }); r.appendChild(el('span', { class: 'key' }));
+                   r.appendChild(document.createTextNode(`${d.bookedRooms} bloquée(s) · occupation ${fmtPct(d.occupancyRate)}`)); return r; })()
+        );
+        tooltip.classList.add('show');
+        const scale = wrap.clientWidth / W;
+        const left = Math.min(Math.max(0, cx * scale - tooltip.offsetWidth / 2), wrap.clientWidth - tooltip.offsetWidth);
+        tooltip.style.left = left + 'px';
+        tooltip.style.top = Math.max(0, top * scale - tooltip.offsetHeight - 10) + 'px';
+      };
+      const hide = () => tooltip.classList.remove('show');
+      hit.addEventListener('pointerenter', show);
+      hit.addEventListener('focus', show);
+      hit.addEventListener('pointerleave', hide);
+      hit.addEventListener('blur', hide);
+    });
+
+    wrap.insertBefore(svg, tooltip);
+
+    // vue tableau
+    const tbody = $('avail-table').querySelector('tbody');
+    tbody.replaceChildren(...o.daily.map((d) => {
+      const tr = el('tr');
+      tr.append(el('td', null, shortDate(d.date)), el('td', { class: 'num' }, fmtInt.format(d.availableRooms)),
+        el('td', { class: 'num' }, fmtInt.format(d.bookedRooms)), el('td', { class: 'num' }, fmtPct(d.occupancyRate)));
+      return tr;
+    }));
+  }
+
+  $('toggle-table').addEventListener('click', (e) => {
+    const t = $('avail-table');
+    const show = !t.classList.contains('show');
+    t.classList.toggle('show', show);
+    e.currentTarget.setAttribute('aria-expanded', String(show));
+    e.currentTarget.textContent = show ? 'Masquer le tableau' : 'Voir le tableau';
+  });
+
+  // ---------- jauges par catégorie
+  function renderMeters(o) {
+    if (!o) return;
+    $('meters').replaceChildren(...o.byType.map((t) => {
+      const row = el('div', { class: 'meter-row' });
+      const lab = el('div', { class: 'meter-label' });
+      lab.append(el('span', null, t.type), el('span', null, `${t.occupiedRooms} / ${t.totalRooms}`));
+      const meter = el('div', { class: 'meter', role: 'meter', 'aria-valuemin': 0, 'aria-valuemax': t.totalRooms,
+        'aria-valuenow': t.occupiedRooms, 'aria-label': `${t.type} : ${t.occupiedRooms} occupée(s) sur ${t.totalRooms}` });
+      const fill = el('div');
+      fill.style.width = (t.totalRooms ? (t.occupiedRooms / t.totalRooms) * 100 : 0) + '%';
+      meter.appendChild(fill);
+      row.append(lab, meter);
+      return row;
+    }));
+  }
+
+  // ---------- réservations récentes
+  const RES_STATUS = { CREEE: 'Créée', CONFIRMEE: 'Confirmée', ANNULEE: 'Annulée' };
+  function renderRecent(list) {
+    const tbody = $('recent').querySelector('tbody');
+    if (!list) return;
+    if (!list.length) {
+      const tr = el('tr'); tr.appendChild(el('td', { colspan: 6, class: 'empty' }, 'Aucune réservation pour le moment.'));
+      tbody.replaceChildren(tr); return;
+    }
+    tbody.replaceChildren(...list.map((r) => {
+      const tr = el('tr');
+      const created = r.createdAt ? timeFmt.format(new Date(r.createdAt)) : '–';
+      const createdDay = r.createdAt ? dayFmt.format(new Date(r.createdAt)) : '';
+      const c1 = el('td'); c1.append(el('div', null, createdDay), el('div', { class: 'muted' }, created));
+      const price = el('td', { class: 'num' });
+      if (r.basePricePerNight != null && r.pricePerNight != null && r.basePricePerNight !== r.pricePerNight) {
+        price.append(el('div', { class: 'muted' }, fmtMoney.format(r.basePricePerNight) + ' →'),
+          el('div', null, fmtMoney.format(r.pricePerNight) + ' €'));
+      } else {
+        price.textContent = r.pricePerNight != null ? fmtMoney.format(r.pricePerNight) + ' €' : '–';
+      }
+      const inv = el('td');
+      if (r.status === 'CONFIRMEE') {
+        inv.appendChild(r.invoiceStatus === 'EMISE' || r.invoiceStatus === 'PAYEE'
+          ? status('good', r.invoiceStatus === 'PAYEE' ? 'Payée' : 'Émise')
+          : status('warning', 'En attente'));
+      } else {
+        inv.appendChild(el('span', { class: 'muted' }, '–'));
+      }
+      tr.append(c1, el('td', null, r.roomId), el('td', null, `${shortDate(r.checkIn)} → ${shortDate(r.checkOut)}`),
+        el('td', null, RES_STATUS[r.status] || r.status), price, inv);
+      return tr;
+    }));
+  }
+
+  // ---------- flux d'événements
+  function renderFeed(events) {
+    if (!events) return;
+    const feed = $('feed');
+    if (!events.length) { feed.replaceChildren(el('li', { class: 'empty' }, 'Aucun événement reçu.')); return; }
+    const firstLoad = seenEvents.size === 0;
+    feed.replaceChildren(...events.map((e) => {
+      const li = el('li');
+      if (!firstLoad && !seenEvents.has(e.eventId)) li.classList.add('fresh');
+      const t = e.occurredAt ? new Date(e.occurredAt) : null;
+      const txt = el('div');
+      txt.append(el('span', { class: 'type' }, e.eventType), document.createTextNode(e.summary));
+      li.append(el('time', { datetime: e.occurredAt || '' }, t ? timeFmt.format(t) : ''), txt);
+      return li;
+    }));
+    events.forEach((e) => seenEvents.add(e.eventId));
+  }
+
+  function render(s) {
+    if (!s || !s.generatedAt) return;
+    current = s;
+    renderFigures(s);
+    renderChart(s.occupancy);
+    renderMeters(s.occupancy);
+    renderRecent(s.recentReservations);
+    renderFeed(s.events);
+    const errs = s.errors || [];
+    $('banner').classList.toggle('show', errs.length > 0);
+    $('banner-list').replaceChildren(...errs.map((m) => el('li', null, m)));
+    setText('live-text', 'En direct · mis à jour à ' + timeFmt.format(new Date(s.generatedAt)));
+  }
+
+  let resizeTimer;
+  addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => current && renderChart(current.occupancy), 120); });
+
+  // ---------- temps réel (SSE) ; en cas de coupure, le navigateur se reconnecte seul
+  const base = location.pathname.replace(/\/[^/]*$/, '');
+  fetch(base + '/api/snapshot').then((r) => r.json()).then(render).catch(() => {});
+  const source = new EventSource(base + '/stream');
+  source.addEventListener('snapshot', (ev) => {
+    $('live').className = 'live on';
+    render(JSON.parse(ev.data));
+  });
+  source.onopen = () => { $('live').className = 'live on'; };
+  source.onerror = () => {
+    $('live').className = 'live off';
+    setText('live-text', 'Connexion perdue · reconnexion…');
+    $('frame').classList.add('refreshing');
+    setTimeout(() => $('frame').classList.remove('refreshing'), 1500);
+  };
+})();
+</script>
+</body>
+</html>

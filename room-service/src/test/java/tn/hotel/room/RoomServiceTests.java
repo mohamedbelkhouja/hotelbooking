@@ -6,7 +6,8 @@ import org.springframework.boot.test.context.SpringBootTest;
 @SpringBootTest(properties = {
         "spring.flyway.enabled=false",
         "spring.jpa.hibernate.ddl-auto=none",
-        "spring.datasource.url=jdbc:postgresql://localhost:5433/chambres"
+        "spring.datasource.url=jdbc:postgresql://localhost:5433/chambres",
+        "grpc.server.port=0"
 })
 class RoomServiceTests {
 
