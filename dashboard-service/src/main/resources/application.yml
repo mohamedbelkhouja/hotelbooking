@@ -29,6 +29,11 @@ room:
 reservation:
   api-url: ${RESERVATION_API_URL:http://localhost:8081}
 
+# Jeton de service pour appeler reservation-service (même secret que reservation-service et api-gateway)
+auth:
+  jwt:
+    secret: ${JWT_SECRET:change-me-dev-only-jwt-secret-at-least-32-bytes}
+
 dashboard:
   horizon-days: 14
   recent-limit: 8

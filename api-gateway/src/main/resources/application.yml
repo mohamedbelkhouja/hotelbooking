@@ -27,6 +27,11 @@ spring:
                 redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH:10}
                 redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:20}
 
+# Secret JWT partagé avec reservation-service (vérification des jetons pour l'accès au dashboard)
+auth:
+  jwt:
+    secret: ${JWT_SECRET:change-me-dev-only-jwt-secret-at-least-32-bytes}
+
 management:
   endpoints:
     web:

@@ -9,17 +9,22 @@ import org.springframework.web.client.RestClient;
 import java.util.List;
 import java.util.Map;
 
-/** Données réelles de reservation-service (appel interne, hors gateway). */
+/** Données réelles de reservation-service (appel interne, hors gateway, avec jeton de service). */
 @Component
 public class ReservationApiClient {
 
     private final RestClient client;
 
-    public ReservationApiClient(@Value("${reservation.api-url}") String baseUrl) {
+    public ReservationApiClient(@Value("${reservation.api-url}") String baseUrl, ServiceTokenProvider tokens) {
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(2000);
         factory.setReadTimeout(3000);
-        this.client = RestClient.builder().baseUrl(baseUrl).requestFactory(factory).build();
+        this.client = RestClient.builder().baseUrl(baseUrl).requestFactory(factory)
+                .requestInterceptor((request, body, execution) -> {
+                    request.getHeaders().setBearerAuth(tokens.token());
+                    return execution.execute(request, body);
+                })
+                .build();
     }
 
     public List<Map<String, Object>> recentReservations(int limit) {

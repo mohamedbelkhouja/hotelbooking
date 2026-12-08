@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HotelBooking · Connexion</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --page: #f9f9f9; --surface: #ffffff; --text: #191919; --muted: #666666;
+    --border: rgba(11, 11, 11, 0.12); --accent: #257de0; --accent-hover: #1d68bd;
+    --critical: #dc3c3d; --good: #006c10;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --page: #0b0b0b; --surface: #191919; --text: #efefef; --muted: #9c9c9c;
+            --border: rgba(255, 255, 255, 0.12); --accent: #338ced; --accent-hover: #6aabf1; --good: #53c556; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--page); color: var(--text);
+         font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; padding: 24px; }
+  .card { width: 100%; max-width: 420px; background: var(--surface); border: 1px solid var(--border);
+          border-radius: 12px; padding: 28px; }
+  .card.wide { max-width: 760px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  p.sub { margin: 0 0 20px; color: var(--muted); }
+  label { display: block; font-weight: 600; margin: 14px 0 6px; }
+  input { width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border);
+          background: transparent; color: inherit; font: inherit; }
+  input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+  button { margin-top: 20px; width: 100%; padding: 10px 12px; border: 0; border-radius: 8px; cursor: pointer;
+           background: var(--accent); color: #fff; font: inherit; font-weight: 600; }
+  button:hover { background: var(--accent-hover); }
+  button.secondary { background: transparent; color: var(--text); border: 1px solid var(--border); width: auto; margin: 0; padding: 6px 12px; }
+  .msg { margin-top: 14px; min-height: 1.5em; }
+  .error { color: var(--critical); }
+  .ok { color: var(--good); }
+  .roles { margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--border); color: var(--muted); font-size: 13px; }
+  .roles b { color: var(--text); }
+  header { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 16px; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 600; }
+  code { font-size: 12px; word-break: break-all; }
+  details { margin-top: 18px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+
+<!-- Formulaire de connexion (tous les acteurs) -->
+<form class="card" id="login" autocomplete="on" hidden>
+  <h1>Connexion</h1>
+  <p class="sub">HotelBooking · clients, réceptionnistes et administrateurs</p>
+  <label for="username">Identifiant (e-mail pour un client)</label>
+  <input id="username" name="username" autocomplete="username" required>
+  <label for="password">Mot de passe</label>
+  <input id="password" name="password" type="password" autocomplete="current-password" required>
+  <button type="submit">Se connecter</button>
+  <div class="msg" id="msg" role="alert"></div>
+  <div class="roles">
+    <b>Client</b> : vos réservations, factures et liste d'attente.<br>
+    <b>Réceptionniste</b> et <b>Admin</b> : dashboard temps réel et gestion de toutes les réservations.<br>
+    Pas encore de compte client ? Inscription via <code>POST /api/v1/auth/register</code>.
+  </div>
+</form>
+
+<!-- Espace client -->
+<section class="card wide" id="client" hidden>
+  <header>
+    <div>
+      <h1 id="hello">Mon espace</h1>
+      <p class="sub" style="margin:0" id="who"></p>
+    </div>
+    <button class="secondary" id="logout" type="button">Déconnexion</button>
+  </header>
+  <h2 style="font-size:16px">Mes réservations</h2>
+  <table>
+    <thead><tr><th>Chambre</th><th>Arrivée</th><th>Départ</th><th>Statut</th><th>Total</th><th>Facture</th></tr></thead>
+    <tbody id="reservations"><tr><td colspan="6">Chargement…</td></tr></tbody>
+  </table>
+  <details>
+    <summary>Utiliser l'API (Swagger UI, scripts)</summary>
+    <p class="sub" style="margin-top:8px">En-tête à envoyer : <code>Authorization: Bearer &lt;jeton&gt;</code></p>
+    <code id="token"></code>
+  </details>
+</section>
+
+<script>
+  const API = '/api/v1';
+  const COOKIE = 'HB_TOKEN';
+  const $ = (id) => document.getElementById(id);
+  const params = new URLSearchParams(location.search);
+
+  function setCookie(token, maxAge) {
+    const secure = location.protocol === 'https:' ? '; Secure' : '';
+    document.cookie = `${COOKIE}=${token}; Path=/dashboard; Max-Age=${maxAge}; SameSite=Strict${secure}`;
+  }
+  function logout() {
+    document.cookie = `${COOKIE}=; Path=/dashboard; Max-Age=0; SameSite=Strict`;
+    sessionStorage.removeItem('hb_session');
+    location.replace('/login.html');
+  }
+  function showLogin(message, isError = true) {
+    $('client').hidden = true;
+    $('login').hidden = false;
+    $('msg').textContent = message || '';
+    $('msg').className = 'msg ' + (isError ? 'error' : 'ok');
+    $('username').focus();
+  }
+  const text = (v) => (v === null || v === undefined ? '' : String(v));
+
+  async function showClient(session) {
+    $('login').hidden = true;
+    $('client').hidden = false;
+    $('who').textContent = `${session.user.username} · rôle CLIENT`;
+    $('token').textContent = session.accessToken;
+    const headers = { Authorization: `Bearer ${session.accessToken}` };
+    const me = await fetch(`${API}/clients/${session.user.clientId}`, { headers });
+    if (me.status === 401) { sessionStorage.removeItem('hb_session'); return showLogin('Session expirée, reconnectez-vous.'); }
+    if (me.ok) {
+      const c = await me.json();
+      $('hello').textContent = `Bonjour ${c.firstName}`;
+      $('who').textContent = `${c.email} · fidélité ${text(c.loyaltyTier)}`;
+    }
+    const res = await fetch(`${API}/clients/${session.user.clientId}/reservations`, { headers });
+    const body = $('reservations');
+    body.replaceChildren();
+    const list = res.ok ? await res.json() : [];
+    if (!list.length) {
+      const tr = body.insertRow(); const td = tr.insertCell(); td.colSpan = 6; td.textContent = 'Aucune réservation.';
+      return;
+    }
+    for (const r of list) {
+      const tr = body.insertRow();
+      [r.roomId, r.checkIn, r.checkOut, r.status, `${text(r.totalPrice)} DT`, r.invoiceStatus]
+        .forEach((v) => { tr.insertCell().textContent = text(v); });
+    }
+  }
+
+  function route(session) {
+    const role = session.user.role;
+    if (role === 'RECEPTIONNISTE' || role === 'ADMIN') {
+      setCookie(session.accessToken, session.expiresIn);
+      const next = params.get('next');
+      location.replace(next && next.startsWith('/dashboard') ? next : '/dashboard/');
+    } else {
+      sessionStorage.setItem('hb_session', JSON.stringify(session));
+      showClient(session);
+    }
+  }
+
+  $('login').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    $('msg').textContent = '';
+    try {
+      const r = await fetch(`${API}/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: $('username').value, password: $('password').value }),
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) return showLogin(r.status === 429 ? 'Trop de tentatives, réessayez dans un instant.'
+                                                    : (data.message || 'Connexion impossible.'));
+      $('password').value = '';
+      route(data);
+    } catch {
+      showLogin('Service indisponible.');
+    }
+  });
+  $('logout').addEventListener('click', logout);
+
+  if (params.has('logout')) {
+    logout();
+  } else if (params.has('denied')) {
+    showLogin("Le dashboard est réservé au personnel de l'hôtel (réceptionniste ou admin).");
+  } else {
+    const saved = sessionStorage.getItem('hb_session');
+    if (saved) showClient(JSON.parse(saved)); else showLogin('');
+  }
+</script>
+</body>
+</html>

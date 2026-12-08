@@ -16,10 +16,11 @@
    - [REST (OpenAPI 3)](#contrat-rest-openapi-3---reservation-service)
    - [gRPC (room.proto)](#contrat-grpc-roomproto---room-service)
    - [SOAP (billing.xsd & billing.wsdl)](#contrat-soap-billingxsd--billingwsdl---billing-service)
-8. [Résilience & Gestion des Défaillances (Resilience4j)](#-résilience--gestion-des-défaillances-resilience4j)
-9. [Scénario de Test de Bout en Bout](#-scénario-de-test-de-bout-en-bout)
-10. [Endpoints & Outils de Diagnostic](#-endpoints--outils-de-diagnostic)
-11. [Innovations](#-innovations)
+8. [Authentification & Rôles (Login JWT)](#-authentification--rôles-login-jwt)
+9. [Résilience & Gestion des Défaillances (Resilience4j)](#-résilience--gestion-des-défaillances-resilience4j)
+10. [Scénario de Test de Bout en Bout](#-scénario-de-test-de-bout-en-bout)
+11. [Endpoints & Outils de Diagnostic](#-endpoints--outils-de-diagnostic)
+12. [Innovations](#-innovations)
 
 ---
 
@@ -208,7 +209,11 @@ Exposé via l'API Gateway : `http://localhost:8080/api/v1`
 | Méthode | Chemin | Description | Codes Réponse |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/rooms/available` | Consulter les chambres disponibles sur une période (`checkIn`, `checkOut`, `type`, `minCapacity`). Délègue à `room-service` via **gRPC StreamAvailableRooms**. | 200, 400, 503 |
-| `POST` | `/clients` | Créer un client. | 201, 400, 409 |
+| `POST` | `/auth/login` | Se connecter (tous les acteurs) : renvoie un jeton JWT. | 200, 400, 401 |
+| `POST` | `/auth/register` | Inscription d'un client (client + compte CLIENT) : renvoie un jeton JWT. | 201, 400, 409 |
+| `GET` | `/auth/me` | Compte connecté. | 200, 401 |
+| `POST` / `GET` | `/auth/users` | Créer un compte (ADMIN ; RECEPTIONNISTE pour un CLIENT) / lister les comptes (ADMIN). | 201, 200, 403, 409 |
+| `POST` | `/clients` | Créer un client (personnel). | 201, 400, 403, 409 |
 | `GET` | `/clients/{clientId}` | Consulter un client par son UUID. | 200, 404 |
 | `PUT` | `/clients/{clientId}` | Modifier les informations d'un client. | 200, 400, 404 |
 | `GET` | `/clients/{clientId}/reservations` | Suivre les réservations d'un client (filtre optionnel `status`). | 200, 404 |
@@ -296,6 +301,30 @@ En cas de demande d'une facture pour une réservation inexistante via `getInvoic
 
 ---
 
+## 🔐 Authentification & Rôles (Login JWT)
+
+Chaque acteur se connecte avec `POST /api/v1/auth/login` (`{"username", "password"}`) et reçoit un **jeton JWT** (HS256, 2 h par défaut) à envoyer dans l'en-tête `Authorization: Bearer <jeton>`. Les comptes sont stockés dans la table `users` de la base `reservations` (migration `V3__auth_users.sql`, mots de passe hachés en **BCrypt**).
+
+| Acteur | Connexion | Droits |
+| :--- | :--- | :--- |
+| **CLIENT** | e-mail + mot de passe. Inscription libre : `POST /api/v1/auth/register` | Ses propres données uniquement : profil, réservations (créer, modifier, confirmer, annuler), facture, liste d'attente et propositions. Accéder aux données d'un autre client renvoie **403**. |
+| **RECEPTIONNISTE** | compte créé par un admin (`reception` par défaut) | Tous les clients et toutes les réservations, création de clients au comptoir, comptes CLIENT pour un client existant, factures en attente, liste d'attente globale, **dashboard**. |
+| **ADMIN** | `admin` par défaut | Droits du réceptionniste + création des comptes du personnel (`POST /api/v1/auth/users`), liste et activation/désactivation des comptes, endpoints Actuator détaillés. |
+
+- **Public** (sans jeton) : `POST /auth/login`, `POST /auth/register`, `GET /rooms/available`, `GET /rooms/recommendations` (sans `clientId`), Swagger UI, `/actuator/health`.
+- **Page de connexion** : `http://localhost:8080/login.html`. Un réceptionniste ou un admin est redirigé vers le dashboard, réservé au personnel par la gateway (jeton lu dans le cookie `HB_TOKEN`). Un client y voit ses réservations.
+- **Comptes par défaut** : créés au démarrage par `AuthBootstrap` s'ils n'existent pas (`admin`, `reception`, et `foulen@example.tn` pour le client de démonstration). Les mots de passe sont lus dans `.env` (`AUTH_ADMIN_PASSWORD`, `AUTH_RECEPTION_PASSWORD`, `AUTH_DEMO_CLIENT_PASSWORD`) ; une valeur vide désactive la création.
+- **Secret partagé** : `JWT_SECRET` (au moins 32 octets) est utilisé par `reservation-service` (émission et vérification), `api-gateway` (accès au dashboard) et `dashboard-service`, qui signe un jeton de service RECEPTIONNISTE pour ses appels internes.
+- **Swagger UI** : bouton *Authorize*, puis coller le jeton renvoyé par `/auth/login`.
+
+```powershell
+$login = Invoke-RestMethod -Uri http://localhost:8080/api/v1/auth/login -Method Post -ContentType "application/json" `
+  -Body (@{ username = "reception"; password = "<AUTH_RECEPTION_PASSWORD>" } | ConvertTo-Json)
+Invoke-RestMethod -Uri "http://localhost:8080/api/v1/reservations?limit=5" -Headers @{ Authorization = "Bearer $($login.accessToken)" }
+```
+
+---
+
 ## 🛡 Résilience & Gestion des Défaillances (Resilience4j)
 
 Lors de la confirmation d'une réservation (`POST /reservations/{id}/confirm`), l'appel SOAP vers `billing-service` est protégé par un **Circuit Breaker** et un **TimeLimiter** Resilience4j :
@@ -346,7 +375,7 @@ chmod +x ./test-scenario.sh
 
 ### Étapes couvertes par le scénario de test :
 1. **Consultation des chambres disponibles** via l'API Gateway (`REST -> gRPC StreamAvailableRooms`).
-2. **Création d'un client** (`POST /api/v1/clients`).
+2. **Inscription d'un client avec login JWT** (`POST /api/v1/auth/register`) ; tous les appels suivants envoient le jeton.
 3. **Consultation des informations du client**.
 4. **Création d'une réservation** (`REST -> gRPC CheckAvailability` avec validation des dates et tarification automatique).
 5. **Confirmation de la réservation** (`REST -> SOAP generateInvoice` avec Circuit Breaker).
@@ -370,7 +399,8 @@ chmod +x ./test-scenario.sh
 | **Actuator Room** | `http://localhost:8082/actuator/health` | État de santé de Room Service |
 | **Actuator Billing** | `http://localhost:8083/actuator/health` | État de santé de Billing Service |
 | **Serveur gRPC Room** | `localhost:9090` | Endpoint binaire gRPC Protobuf |
-| **Dashboard temps réel** | `http://localhost:8080/dashboard/` | Occupation en direct (SSE `/dashboard/stream`, JSON `/dashboard/api/snapshot`) |
+| **Page de connexion** | `http://localhost:8080/login.html` | Login des clients, réceptionnistes et admins |
+| **Dashboard temps réel** | `http://localhost:8080/dashboard/` | Réservé au personnel (connexion via `/login.html`). Occupation en direct (SSE `/dashboard/stream`, JSON `/dashboard/api/snapshot`) |
 | **Factures en attente** | `http://localhost:8080/api/v1/invoices/pending` | File EN_ATTENTE + état du circuit breaker |
 | **Kafka (hôte)** | `localhost:9094` | Topic `hotel.events` (événements métier) |
 

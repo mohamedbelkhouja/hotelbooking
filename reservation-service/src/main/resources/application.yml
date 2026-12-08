@@ -36,6 +36,23 @@ spring:
     listener:
       missing-topics-fatal: false
 
+# Authentification : login par acteur (CLIENT, RECEPTIONNISTE, ADMIN), jeton JWT HS256
+auth:
+  jwt:
+    secret: ${JWT_SECRET:change-me-dev-only-jwt-secret-at-least-32-bytes}   # partagé avec api-gateway et dashboard-service
+    ttl-minutes: ${JWT_TTL_MINUTES:120}
+  # Comptes créés au démarrage s'ils n'existent pas (mot de passe vide = pas de création)
+  bootstrap:
+    admin:
+      username: ${AUTH_ADMIN_USERNAME:admin}
+      password: ${AUTH_ADMIN_PASSWORD:}
+    receptionist:
+      username: ${AUTH_RECEPTION_USERNAME:reception}
+      password: ${AUTH_RECEPTION_PASSWORD:}
+    demo-client:
+      email: ${AUTH_DEMO_CLIENT_EMAIL:foulen@example.tn}
+      password: ${AUTH_DEMO_CLIENT_PASSWORD:}
+
 room:
   grpc:
     host: ${ROOM_GRPC_HOST:room-service}

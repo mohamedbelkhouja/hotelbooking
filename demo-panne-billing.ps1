@@ -8,16 +8,23 @@ $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 $Api = "http://localhost:8080/api/v1"
 
+# Connexion en tant que réceptionniste (compte par défaut, mot de passe dans .env)
+$receptionPwd = (Get-Content (Join-Path $PSScriptRoot ".env") | Where-Object { $_ -match '^AUTH_RECEPTION_PASSWORD=' }) -replace '^AUTH_RECEPTION_PASSWORD=', ''
+if (-not $receptionPwd) { throw "AUTH_RECEPTION_PASSWORD absent de .env" }
+$login = Invoke-RestMethod -Uri "$Api/auth/login" -Method Post -ContentType "application/json" `
+    -Body (@{ username = "reception"; password = $receptionPwd } | ConvertTo-Json)
+$H = @{ Authorization = "Bearer $($login.accessToken)" }
+
 function Step($text) { Write-Host "`n=== $text" -ForegroundColor Yellow }
 function Info($text) { Write-Host "    $text" }
 function Ok($text)   { Write-Host "    OK  $text" -ForegroundColor Green }
 function Post($url, $body) {
-    if ($body) { Invoke-RestMethod -Uri $url -Method Post -Body ($body | ConvertTo-Json) -ContentType "application/json; charset=utf-8" }
-    else { Invoke-RestMethod -Uri $url -Method Post }
+    if ($body) { Invoke-RestMethod -Uri $url -Method Post -Headers $H -Body ($body | ConvertTo-Json) -ContentType "application/json; charset=utf-8" }
+    else { Invoke-RestMethod -Uri $url -Method Post -Headers $H }
 }
 function Get-InvoiceHttp($id) {
     try {
-        $r = Invoke-WebRequest -Uri "$Api/reservations/$id/invoice" -UseBasicParsing
+        $r = Invoke-WebRequest -Uri "$Api/reservations/$id/invoice" -Headers $H -UseBasicParsing
         # Windows PowerShell 5.1 décode en ISO-8859-1 sans charset explicite : on relit en UTF-8
         $json = [Text.Encoding]::UTF8.GetString($r.RawContentStream.ToArray())
         return @{ Code = [int]$r.StatusCode; Body = ($json | ConvertFrom-Json) }
@@ -64,12 +71,12 @@ Info ("GET /reservations/{{id}}/invoice -> HTTP {0} : {1}" -f $inv.Code, $inv.Bo
 Info ("Tentatives : {0}, dernière erreur : {1}" -f $inv.Body.attempts, $inv.Body.lastError)
 
 Step "4. Détection de l'indisponibilité : file des factures en attente et circuit breaker"
-$pending = Invoke-RestMethod -Uri "$Api/invoices/pending"
+$pending = Invoke-RestMethod -Uri "$Api/invoices/pending" -Headers $H
 Info ("Circuit breaker 'billing' : {0} ; factures en attente : {1}" -f $pending.circuitBreakerState, $pending.pendingCount)
 Info "Les demandes sont stockées en base (table invoice_requests) : un redémarrage de reservation-service ne les perd pas."
 Info "Attente de 15 s pendant la panne (le job de reprise ne martèle pas billing : circuit ouvert = pas d'appel)..."
 Start-Sleep -Seconds 15
-$pending = Invoke-RestMethod -Uri "$Api/invoices/pending"
+$pending = Invoke-RestMethod -Uri "$Api/invoices/pending" -Headers $H
 Info ("Circuit breaker : {0} ; toujours {1} facture(s) en attente" -f $pending.circuitBreakerState, $pending.pendingCount)
 
 # ---------------------------------------------------------------------------------------------
@@ -80,7 +87,7 @@ $sw = [Diagnostics.Stopwatch]::StartNew()
 $done = $false
 while (-not $done -and $sw.Elapsed.TotalSeconds -lt 180) {
     Start-Sleep -Seconds 5
-    $states = $reservations | ForEach-Object { (Invoke-RestMethod -Uri "$Api/reservations/$($_.id)").invoiceStatus }
+    $states = $reservations | ForEach-Object { (Invoke-RestMethod -Uri "$Api/reservations/$($_.id)" -Headers $H).invoiceStatus }
     Info ("{0,5:N0} s : factures {1}" -f $sw.Elapsed.TotalSeconds, ($states -join ", "))
     $done = -not ($states -contains "EN_ATTENTE")
 }
@@ -101,6 +108,6 @@ Info "Nouvelle confirmation de la même réservation (double clic / rejeu) :"
 try { Post "$Api/reservations/$($reservations[0].id)/confirm" | Out-Null; Info "acceptée" }
 catch { Info ("refusée : HTTP {0}" -f [int]$_.Exception.Response.StatusCode) }
 Info ("Factures en base pour cette réservation : {0}" -f (Count-Invoices $reservations[0].id))
-$pending = Invoke-RestMethod -Uri "$Api/invoices/pending"
+$pending = Invoke-RestMethod -Uri "$Api/invoices/pending" -Headers $H
 Ok ("Circuit breaker : {0} ; factures en attente : {1}" -f $pending.circuitBreakerState, $pending.pendingCount)
 Write-Host "`nDémonstration terminée." -ForegroundColor Cyan

@@ -13,6 +13,7 @@ services:
       RATE_LIMIT_BURST: "20"
       SPRING_DATA_REDIS_HOST: redis
       SPRING_DATA_REDIS_PORT: 6379
+      JWT_SECRET: ${JWT_SECRET}
     depends_on:
       reservation-service: { condition: service_healthy }
       redis: { condition: service_started }
@@ -35,6 +36,11 @@ services:
       BILLING_SOAP_URI: http://billing-service:8083/ws
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       WAITLIST_OFFER_TTL_SECONDS: ${WAITLIST_OFFER_TTL_SECONDS:-900}
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_TTL_MINUTES: ${JWT_TTL_MINUTES:-120}
+      AUTH_ADMIN_PASSWORD: ${AUTH_ADMIN_PASSWORD}
+      AUTH_RECEPTION_PASSWORD: ${AUTH_RECEPTION_PASSWORD}
+      AUTH_DEMO_CLIENT_PASSWORD: ${AUTH_DEMO_CLIENT_PASSWORD}
     depends_on:
       reservation-db: { condition: service_healthy }
       kafka: { condition: service_healthy }
@@ -86,6 +92,7 @@ services:
       ROOM_GRPC_HOST: room-service
       ROOM_GRPC_PORT: 9090
       RESERVATION_API_URL: http://reservation-service:8081
+      JWT_SECRET: ${JWT_SECRET}
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
     depends_on:
       kafka: { condition: service_healthy }

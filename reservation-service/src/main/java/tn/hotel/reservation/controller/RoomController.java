@@ -6,6 +6,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import tn.hotel.reservation.auth.AccessGuard;
 import tn.hotel.reservation.client.RoomGrpcClient;
 import tn.hotel.reservation.dto.RecommendationsDto;
 import tn.hotel.reservation.dto.RoomDto;
@@ -25,6 +26,7 @@ public class RoomController {
 
     private final RoomGrpcClient roomGrpcClient;
     private final RecommendationService recommendationService;
+    private final AccessGuard accessGuard;
 
     @GetMapping("/available")
     @Operation(summary = "Chambres disponibles sur une période, avec prix initial, prix ajusté et raisons")
@@ -58,6 +60,10 @@ public class RoomController {
 
         if (!checkOut.isAfter(checkIn)) {
             throw new BadRequestException("checkOut date must be strictly after checkIn date");
+        }
+        if (clientId != null) {
+            // l'historique d'un client n'est utilisé que par lui-même ou par le personnel
+            accessGuard.requireClient(clientId);
         }
         return recommendationService.recommend(checkIn, checkOut, clientId, guests, budgetPerNight, view, floor,
                 amenities, type, limit);

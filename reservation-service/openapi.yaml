@@ -6,11 +6,20 @@ info:
     API REST publique (via api-gateway) pour consulter les chambres,
     gérer les clients et le cycle de vie des réservations
     (CREEE → CONFIRMEE / ANNULEE).
+
+    Authentification : POST /auth/login renvoie un jeton JWT à envoyer dans
+    `Authorization: Bearer <jeton>`. Trois acteurs : CLIENT (ses propres données),
+    RECEPTIONNISTE (toutes les réservations, supervision) et ADMIN (en plus : comptes).
+    Sans jeton : 401 ; rôle ou propriétaire incorrect : 403.
 servers:
   - url: http://localhost:8080/api/v1
     description: Via API Gateway
 
+security:
+  - bearerAuth: []
+
 tags:
+  - name: Auth
   - name: Rooms
   - name: Clients
   - name: Reservations
@@ -18,9 +27,125 @@ tags:
   - name: Invoices
 
 paths:
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Se connecter (tous les acteurs)
+      operationId: login
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoginRequest' }
+      responses:
+        '200':
+          description: Jeton JWT
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/TokenResponse' } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /auth/register:
+    post:
+      tags: [Auth]
+      summary: Inscription d'un client (crée le client et son compte CLIENT)
+      operationId: register
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RegisterRequest' }
+      responses:
+        '201':
+          description: Compte créé, jeton JWT
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/TokenResponse' } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Compte connecté
+      operationId: me
+      responses:
+        '200':
+          description: Compte
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/User' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /auth/me/password:
+    put:
+      tags: [Auth]
+      summary: Changer son mot de passe
+      operationId: changePassword
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [currentPassword, newPassword]
+              properties:
+                currentPassword: { type: string }
+                newPassword: { type: string, minLength: 8, maxLength: 72 }
+      responses:
+        '204': { description: Mot de passe modifié }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /auth/users:
+    get:
+      tags: [Auth]
+      summary: Lister les comptes (ADMIN)
+      operationId: listUsers
+      responses:
+        '200':
+          description: Comptes
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/User' } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [Auth]
+      summary: Créer un compte (ADMIN tout rôle ; RECEPTIONNISTE compte CLIENT d'un client existant)
+      operationId: createUser
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateUserRequest' }
+      responses:
+        '201':
+          description: Compte créé
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/User' } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /auth/users/{userId}/enabled:
+    put:
+      tags: [Auth]
+      summary: Activer / désactiver un compte (ADMIN)
+      operationId: setUserEnabled
+      parameters:
+        - { name: userId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: value, in: query, required: true, schema: { type: boolean } }
+      responses:
+        '200':
+          description: Compte mis à jour
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/User' } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
   /rooms/available:
     get:
       tags: [Rooms]
+      security: []
       summary: Consulter les chambres disponibles sur une période
       description: Délègue à room-service (gRPC StreamAvailableRooms).
       operationId: listAvailableRooms
@@ -244,6 +369,7 @@ paths:
   /rooms/recommendations:
     get:
       tags: [Rooms]
+      security: []
       summary: Recommandation de chambres (score pondéré explicable, gRPC RecommendRooms)
       operationId: recommendRooms
       parameters:
@@ -388,6 +514,11 @@ paths:
                   pending: { type: array, items: { $ref: '#/components/schemas/InvoiceRequest' } }
 
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
   parameters:
     ClientId:
       name: clientId
@@ -401,6 +532,49 @@ components:
       schema: { type: string, format: uuid }
 
   schemas:
+    Role:
+      type: string
+      enum: [CLIENT, RECEPTIONNISTE, ADMIN]
+    LoginRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username: { type: string, example: reception }
+        password: { type: string, format: password }
+    RegisterRequest:
+      type: object
+      required: [firstName, lastName, email, password]
+      properties:
+        firstName: { type: string, maxLength: 80 }
+        lastName: { type: string, maxLength: 80 }
+        email: { type: string, format: email }
+        phone: { type: string }
+        password: { type: string, format: password, minLength: 8, maxLength: 72 }
+    CreateUserRequest:
+      type: object
+      required: [username, password, role]
+      properties:
+        username: { type: string, maxLength: 150 }
+        password: { type: string, format: password, minLength: 8, maxLength: 72 }
+        role: { $ref: '#/components/schemas/Role' }
+        clientId: { type: string, format: uuid, description: Obligatoire pour CLIENT, interdit sinon }
+    User:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        username: { type: string }
+        role: { $ref: '#/components/schemas/Role' }
+        clientId: { type: string, format: uuid, nullable: true }
+        enabled: { type: boolean }
+        createdAt: { type: string, format: date-time }
+        lastLoginAt: { type: string, format: date-time, nullable: true }
+    TokenResponse:
+      type: object
+      properties:
+        accessToken: { type: string }
+        tokenType: { type: string, example: Bearer }
+        expiresIn: { type: integer, description: Durée de validité en secondes }
+        user: { $ref: '#/components/schemas/User' }
     RoomType:
       type: string
       enum: [SIMPLE, DOUBLE, SUITE]
@@ -584,6 +758,14 @@ components:
         message: { type: string }
 
   responses:
+    Unauthorized:
+      description: Non connecté, jeton invalide ou expiré, ou identifiants incorrects
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/Error' } }
+    Forbidden:
+      description: Rôle insuffisant ou ressource d'un autre client
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/Error' } }
     BadRequest:
       description: Requête invalide
       content:
