@@ -1,0 +1,77 @@
+server:
+  port: ${SERVER_PORT:8082}
+
+spring:
+  application:
+    name: room-service
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5433/chambres}
+    username: ${DB_USER:room}
+    password: ${DB_PASSWORD:change-me}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.PostgreSQLDialect
+  flyway:
+    enabled: true
+
+grpc:
+  server:
+    port: ${GRPC_PORT:9090}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      show-details: always
+
+# ---------------------------------------------------------------------------
+# Innovation 1 : tarification dynamique (ajustements en % du tarif catalogue,
+# additionnés puis bornés par les garde-fous). Voir PricingEngine.
+# ---------------------------------------------------------------------------
+pricing:
+  occupancy:
+    low-threshold: 0.40          # < 40 % : occupation faible
+    high-threshold: 0.75         # >= 75 % : occupation élevée (entre les deux : prix normal)
+    low-adjustment-percent: -10
+    high-adjustment-percent: 15
+  category-demand:
+    high-threshold: 0.70         # catégorie réservée à 70 % ou plus sur la période
+    high-adjustment-percent: 5
+  weekend:
+    adjustment-percent: 5        # pondéré par la part de nuits de week-end
+    nights: [FRIDAY, SATURDAY]
+  lead-time:
+    early-bird-days: 60
+    early-bird-adjustment-percent: -5
+    last-minute-days: 3
+    last-minute-adjustment-percent: 5
+  seasons:                       # MM-dd, bornes incluses, pondéré par nuit
+    - { name: "Haute saison (été)", start: "07-01", end: "08-31", adjustment-percent: 10 }
+    - { name: "Basse saison", start: "11-01", end: "12-19", adjustment-percent: -5 }
+    - { name: "Basse saison", start: "01-06", end: "03-15", adjustment-percent: -5 }
+  peak-periods:                  # périodes de forte demande : ajustement supplémentaire
+    - { name: "Fêtes de fin d'année", start: "12-20", end: "01-05", adjustment-percent: 8 }
+  guardrails:                    # évite les variations excessives
+    min-total-adjustment-percent: -20
+    max-total-adjustment-percent: 25
+
+# ---------------------------------------------------------------------------
+# Innovation 3 : recommandation (poids du score pondéré). Voir RecommendationEngine.
+# ---------------------------------------------------------------------------
+recommendation:
+  weights:
+    budget: 30
+    capacity: 20
+    view: 15
+    floor: 10
+    amenities: 15
+    history: 10
+  budget-tolerance-percent: 30
+  default-limit: 5
+  max-limit: 20
