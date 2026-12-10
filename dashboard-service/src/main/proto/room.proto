@@ -1,0 +1,167 @@
+syntax = "proto3";
+
+package hotel.room.v1;
+
+option java_multiple_files = true;
+option java_package = "tn.hotel.room.v1";
+
+// Contrat gRPC de room-service (v1).
+// Les 3 copies de ce fichier (room-service, reservation-service, dashboard-service) doivent rester identiques.
+service RoomService {
+  // RPC unaire : disponibilité d'une chambre sur une période + devis de prix dynamique
+  rpc CheckAvailability (CheckAvailabilityRequest) returns (CheckAvailabilityResponse);
+  // RPC streaming serveur : chambres disponibles sur une période (avec devis de prix dynamique)
+  rpc StreamAvailableRooms (AvailableRoomsRequest) returns (stream Room);
+  // Bloque la chambre pour une réservation (atomique, idempotent par reservation_id).
+  // Rappelé avec le même reservation_id lors d'une modification : le blocage est déplacé.
+  // Le devis renvoyé est celui qui doit être figé dans la réservation.
+  rpc ReserveRoom (ReserveRoomRequest) returns (ReserveRoomResponse);
+  // Libère la chambre bloquée par une réservation (annulation). Idempotent.
+  rpc ReleaseRoom (ReleaseRoomRequest) returns (ReleaseRoomResponse);
+  // Recommandation : classement des chambres disponibles par score pondéré et explicable
+  rpc RecommendRooms (RecommendationRequest) returns (RecommendationResponse);
+  // Occupation de l'hôtel à une date + évolution des disponibilités (dashboard)
+  rpc GetOccupancy (OccupancyRequest) returns (OccupancyResponse);
+}
+
+// ---------- Tarification dynamique ----------
+
+message PriceAdjustment {
+  string code = 1;    // ex. OCCUPATION_ELEVEE, HAUTE_SAISON, WEEKEND...
+  string label = 2;   // raison lisible
+  double percent = 3; // ajustement en % (positif = hausse)
+}
+
+message PriceQuote {
+  double base_price_per_night = 1;     // tarif catalogue
+  double adjusted_price_per_night = 2; // prix appliqué
+  double total_adjustment_percent = 3; // après garde-fous
+  double raw_adjustment_percent = 4;   // somme brute avant garde-fous
+  bool capped = 5;                     // true si les garde-fous ont limité la variation
+  repeated PriceAdjustment adjustments = 6;
+  string computed_at = 7;              // ISO-8601
+}
+
+// ---------- Disponibilité ----------
+
+message CheckAvailabilityRequest {
+  string room_id = 1;
+  string check_in = 2; // ISO-8601 yyyy-MM-dd
+  string check_out = 3;
+}
+
+message CheckAvailabilityResponse {
+  bool available = 1;
+  double price_per_night = 2; // prix ajusté (= quote.adjusted_price_per_night)
+  string reason = 3;          // rempli si indisponible
+  PriceQuote quote = 4;
+}
+
+message AvailableRoomsRequest {
+  string check_in = 1;
+  string check_out = 2;
+  string type = 3; // optionnel : SIMPLE, DOUBLE, SUITE
+  int32 min_capacity = 4;
+}
+
+message Room {
+  string id = 1;
+  string number = 2;
+  string type = 3;
+  int32 capacity = 4;
+  double price_per_night = 5; // prix ajusté pour la période demandée
+  string view = 6;            // MER, PISCINE, JARDIN, VILLE
+  int32 floor = 7;
+  repeated string amenities = 8;
+  PriceQuote quote = 9;
+}
+
+message ReserveRoomRequest {
+  string reservation_id = 1;
+  string room_id = 2;
+  string check_in = 3; // ISO-8601 yyyy-MM-dd
+  string check_out = 4;
+}
+
+message ReserveRoomResponse {
+  bool reserved = 1;
+  double price_per_night = 2; // prix ajusté
+  string reason = 3;          // rempli si le blocage est refusé
+  PriceQuote quote = 4;
+}
+
+message ReleaseRoomRequest {
+  string reservation_id = 1;
+}
+
+message ReleaseRoomResponse {
+  bool released = 1; // false si aucun blocage actif pour cette réservation
+}
+
+// ---------- Recommandation ----------
+
+message RecommendationRequest {
+  string check_in = 1;
+  string check_out = 2;
+  int32 guests = 3;                    // 0 = non renseigné
+  double budget_per_night = 4;         // 0 = non renseigné
+  string preferred_view = 5;           // vide = non renseigné
+  int32 preferred_floor = 6;           // 0 = non renseigné
+  repeated string required_amenities = 7;
+  repeated string history_room_ids = 8; // chambres des séjours précédents du client
+  int32 limit = 9;                     // 0 = valeur par défaut
+  string room_type = 10;               // filtre optionnel
+}
+
+message ScoreDetail {
+  string criterion = 1;   // BUDGET, CAPACITE, VUE, ETAGE, EQUIPEMENTS, HISTORIQUE, DISPONIBILITE
+  double weight = 2;      // poids configuré
+  double points = 3;      // points obtenus (0..weight)
+  bool applicable = 4;    // false si le critère n'est pas renseigné
+  string explanation = 5;
+}
+
+message RoomRecommendation {
+  Room room = 1;
+  int32 score = 2; // 0..100
+  string summary = 3;
+  repeated ScoreDetail details = 4;
+}
+
+message RecommendationResponse {
+  repeated RoomRecommendation recommendations = 1;
+  string profile_summary = 2; // préférences déduites de l'historique
+  int32 candidates_evaluated = 3;
+}
+
+// ---------- Occupation (dashboard) ----------
+
+message OccupancyRequest {
+  string date = 1; // ISO-8601, vide = aujourd'hui
+  int32 days = 2;  // horizon de l'évolution (défaut 14)
+}
+
+message DailyOccupancy {
+  string date = 1;
+  int32 booked_rooms = 2;
+  int32 available_rooms = 3;
+  double occupancy_rate = 4;
+}
+
+message TypeOccupancy {
+  string type = 1;
+  int32 total_rooms = 2;
+  int32 occupied_rooms = 3;
+}
+
+message OccupancyResponse {
+  string date = 1;
+  int32 total_rooms = 2;
+  int32 occupied_rooms = 3;    // blocage actif couvrant la nuit de la date
+  int32 available_rooms = 4;   // libres la nuit de la date
+  int32 upcoming_reserved_rooms = 5; // libres ce soir mais avec une arrivée prévue dans l'horizon
+  double occupancy_rate = 6;
+  repeated DailyOccupancy daily = 7;
+  repeated TypeOccupancy by_type = 8;
+  string computed_at = 9;
+}

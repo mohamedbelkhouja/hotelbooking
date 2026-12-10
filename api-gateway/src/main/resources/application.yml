@@ -11,6 +11,11 @@ spring:
   cloud:
     gateway:
       routes:
+        # Dashboard temps réel (SSE) : pas de limiteur de débit sur le flux long
+        - id: dashboard-service
+          uri: ${DASHBOARD_SERVICE_URL:http://dashboard-service:8084}
+          predicates:
+            - Path=/dashboard, /dashboard/**
         - id: reservation-service
           uri: ${RESERVATION_SERVICE_URL:http://reservation-service:8081}
           predicates:
@@ -21,6 +26,11 @@ spring:
                 key-resolver: "#{@ipKeyResolver}"
                 redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH:10}
                 redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:20}
+
+# Secret JWT partagé avec reservation-service (vérification des jetons pour l'accès au dashboard)
+auth:
+  jwt:
+    secret: ${JWT_SECRET:change-me-dev-only-jwt-secret-at-least-32-bytes}
 
 management:
   endpoints:

@@ -24,4 +24,31 @@ public interface RoomBookingRepository extends JpaRepository<RoomBookingEntity, 
             @Param("checkIn") LocalDate checkIn,
             @Param("checkOut") LocalDate checkOut
     );
+
+    @Query("""
+        SELECT b FROM RoomBookingEntity b
+        WHERE b.roomId = :roomId
+          AND b.status = 'ACTIVE'
+          AND b.id <> :excludedBookingId
+          AND b.checkIn < :checkOut
+          AND b.checkOut > :checkIn
+    """)
+    List<RoomBookingEntity> findOverlappingBookingsExcluding(
+            @Param("roomId") String roomId,
+            @Param("checkIn") LocalDate checkIn,
+            @Param("checkOut") LocalDate checkOut,
+            @Param("excludedBookingId") String excludedBookingId
+    );
+
+    /** Tous les blocages actifs qui chevauchent [from, to[ (toutes chambres). */
+    @Query("""
+        SELECT b FROM RoomBookingEntity b
+        WHERE b.status = 'ACTIVE'
+          AND b.checkIn < :to
+          AND b.checkOut > :from
+    """)
+    List<RoomBookingEntity> findActiveOverlapping(
+            @Param("from") LocalDate from,
+            @Param("to") LocalDate to
+    );
 }

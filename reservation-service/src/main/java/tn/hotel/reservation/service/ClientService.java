@@ -25,6 +25,7 @@ public class ClientService {
 
     private final ClientRepository clientRepository;
     private final ReservationRepository reservationRepository;
+    private final LoyaltyService loyaltyService;
 
     @Transactional
     public ClientDto createClient(ClientInputDto input) {
@@ -47,7 +48,7 @@ public class ClientService {
     @Transactional(readOnly = true)
     public ClientDto getClient(UUID clientId) {
         return clientRepository.findById(clientId)
-                .map(ClientService::toDto)
+                .map(this::toDto)
                 .orElseThrow(() -> new ResourceNotFoundException("Client not found with ID: " + clientId));
     }
 
@@ -89,8 +90,11 @@ public class ClientService {
                 .toList();
     }
 
-    public static ClientDto toDto(ClientEntity entity) {
+    private ClientDto toDto(ClientEntity entity) {
+        LoyaltyService.Loyalty loyalty = loyaltyService.of(entity.getId());
         return ClientDto.builder()
+                .loyaltyTier(loyalty.tier())
+                .confirmedStays(loyalty.confirmedStays())
                 .id(entity.getId())
                 .firstName(entity.getFirstName())
                 .lastName(entity.getLastName())

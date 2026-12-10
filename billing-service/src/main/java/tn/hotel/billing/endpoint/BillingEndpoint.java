@@ -2,6 +2,7 @@ package tn.hotel.billing.endpoint;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.ws.server.endpoint.annotation.Endpoint;
 import org.springframework.ws.server.endpoint.annotation.PayloadRoot;
 import org.springframework.ws.server.endpoint.annotation.RequestPayload;
@@ -32,8 +33,24 @@ public class BillingEndpoint {
         log.info("SOAP generateInvoiceRequest received for reservationId: {}, clientId: {}, nights: {}, pricePerNight: {}",
                 request.getReservationId(), request.getClientId(), request.getNights(), request.getPricePerNight());
 
-        // Check if an invoice already exists for this reservation
-        InvoiceEntity invoiceEntity = invoiceRepository.findByReservationId(request.getReservationId())
+        // Idempotent : une demande rejouée (reprise après panne) renvoie la facture déjà émise
+        InvoiceEntity invoiceEntity;
+        try {
+            invoiceEntity = findOrCreate(request);
+        } catch (DataIntegrityViolationException e) {
+            // Deux demandes simultanées : la contrainte d'unicité a bloqué la seconde, on renvoie la première
+            log.info("Concurrent invoice creation for reservation {}: returning existing invoice", request.getReservationId());
+            invoiceEntity = invoiceRepository.findByReservationId(request.getReservationId()).orElseThrow(() -> e);
+        }
+
+        Invoice invoiceDto = toInvoiceDto(invoiceEntity);
+        GenerateInvoiceResponse response = new GenerateInvoiceResponse();
+        response.setInvoice(invoiceDto);
+        return response;
+    }
+
+    private InvoiceEntity findOrCreate(GenerateInvoiceRequest request) {
+        return invoiceRepository.findByReservationId(request.getReservationId())
                 .orElseGet(() -> {
                     BigDecimal nights = new BigDecimal(request.getNights());
                     BigDecimal pricePerNight = request.getPricePerNight();
@@ -52,13 +69,8 @@ public class BillingEndpoint {
                             .status(InvoiceStatus.EMISE.value())
                             .build();
 
-                    return invoiceRepository.save(newEntity);
+                    return invoiceRepository.saveAndFlush(newEntity);
                 });
-
-        Invoice invoiceDto = toInvoiceDto(invoiceEntity);
-        GenerateInvoiceResponse response = new GenerateInvoiceResponse();
-        response.setInvoice(invoiceDto);
-        return response;
     }
 
     @PayloadRoot(namespace = SoapWebServiceConfig.NAMESPACE_URI, localPart = "getInvoiceRequest")

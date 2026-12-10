@@ -7,6 +7,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
+import tn.hotel.reservation.auth.AccessGuard;
 import tn.hotel.reservation.dto.ClientDto;
 import tn.hotel.reservation.dto.ClientInputDto;
 import tn.hotel.reservation.dto.ReservationDto;
@@ -24,9 +25,10 @@ import java.util.UUID;
 public class ClientController {
 
     private final ClientService clientService;
+    private final AccessGuard accessGuard;
 
     @PostMapping
-    @Operation(summary = "Créer un client")
+    @Operation(summary = "Créer un client (personnel ; un client s'inscrit via POST /api/v1/auth/register)")
     public ResponseEntity<ClientDto> createClient(@Valid @RequestBody ClientInputDto input) {
         ClientDto created = clientService.createClient(input);
         URI location = ServletUriComponentsBuilder.fromCurrentRequest()
@@ -39,6 +41,7 @@ public class ClientController {
     @GetMapping("/{clientId}")
     @Operation(summary = "Consulter un client")
     public ResponseEntity<ClientDto> getClient(@PathVariable("clientId") UUID clientId) {
+        accessGuard.requireClient(clientId);
         return ResponseEntity.ok(clientService.getClient(clientId));
     }
 
@@ -47,6 +50,7 @@ public class ClientController {
     public ResponseEntity<ClientDto> updateClient(
             @PathVariable("clientId") UUID clientId,
             @Valid @RequestBody ClientInputDto input) {
+        accessGuard.requireClient(clientId);
         return ResponseEntity.ok(clientService.updateClient(clientId, input));
     }
 
@@ -55,6 +59,7 @@ public class ClientController {
     public ResponseEntity<List<ReservationDto>> listClientReservations(
             @PathVariable("clientId") UUID clientId,
             @RequestParam(name = "status", required = false) ReservationStatus status) {
+        accessGuard.requireClient(clientId);
         return ResponseEntity.ok(clientService.getClientReservations(clientId, status));
     }
 }

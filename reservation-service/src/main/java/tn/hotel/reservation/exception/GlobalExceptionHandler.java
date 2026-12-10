@@ -3,8 +3,12 @@ package tn.hotel.reservation.exception;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import tn.hotel.reservation.dto.ErrorDto;
@@ -51,6 +55,28 @@ public class GlobalExceptionHandler {
         return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(error);
     }
 
+    @ExceptionHandler(UnauthorizedException.class)
+    public ResponseEntity<ErrorDto> handleUnauthorized(UnauthorizedException ex, HttpServletRequest request) {
+        return error(HttpStatus.UNAUTHORIZED, ex.getMessage(), request);
+    }
+
+    @ExceptionHandler({ForbiddenException.class, AccessDeniedException.class})
+    public ResponseEntity<ErrorDto> handleForbidden(RuntimeException ex, HttpServletRequest request) {
+        String message = ex instanceof ForbiddenException ? ex.getMessage() : "Access denied for your role";
+        return error(HttpStatus.FORBIDDEN, message, request);
+    }
+
+    private static ResponseEntity<ErrorDto> error(HttpStatus status, String message, HttpServletRequest request) {
+        ErrorDto error = ErrorDto.builder()
+                .timestamp(LocalDateTime.now())
+                .status(status.value())
+                .error(status.getReasonPhrase())
+                .message(message)
+                .path(request.getRequestURI())
+                .build();
+        return ResponseEntity.status(status).body(error);
+    }
+
     @ExceptionHandler(ServiceUnavailableException.class)
     public ResponseEntity<ErrorDto> handleServiceUnavailable(ServiceUnavailableException ex, HttpServletRequest request) {
         ErrorDto error = ErrorDto.builder()
@@ -76,6 +102,15 @@ public class GlobalExceptionHandler {
                 .path(request.getRequestURI())
                 .build();
         return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(error);
+    }
+
+    @ExceptionHandler({MethodArgumentTypeMismatchException.class, MissingServletRequestParameterException.class,
+            HttpMessageNotReadableException.class})
+    public ResponseEntity<ErrorDto> handleBadInput(Exception ex, HttpServletRequest request) {
+        String message = ex instanceof MethodArgumentTypeMismatchException m
+                ? "Invalid value '" + m.getValue() + "' for parameter '" + m.getName() + "'"
+                : ex instanceof HttpMessageNotReadableException ? "Malformed JSON request body" : ex.getMessage();
+        return handleBadRequest(new BadRequestException(message), request);
     }
 
     @ExceptionHandler(Exception.class)

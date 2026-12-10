@@ -1,34 +1,63 @@
 package tn.hotel.reservation.service;
 
-import lombok.RequiredArgsConstructor;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
-import tn.hotel.reservation.client.BillingSoapClient;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import tn.hotel.reservation.client.RoomGrpcClient;
+import tn.hotel.reservation.client.RoomMapper;
 import tn.hotel.reservation.dto.*;
 import tn.hotel.reservation.entity.ReservationEntity;
+import tn.hotel.reservation.events.EventPublisher;
+import tn.hotel.reservation.events.EventTypes;
 import tn.hotel.reservation.exception.BadRequestException;
 import tn.hotel.reservation.exception.ConflictException;
 import tn.hotel.reservation.exception.ResourceNotFoundException;
+import tn.hotel.reservation.invoicing.InvoicingService;
 import tn.hotel.reservation.repository.ClientRepository;
 import tn.hotel.reservation.repository.ReservationRepository;
 import tn.hotel.room.v1.CheckAvailabilityResponse;
+import tn.hotel.room.v1.ReserveRoomResponse;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.UUID;
 
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class ReservationService {
+
+    private static final ObjectMapper JSON = new ObjectMapper().findAndRegisterModules();
 
     private final ReservationRepository reservationRepository;
     private final ClientRepository clientRepository;
     private final RoomGrpcClient roomGrpcClient;
-    private final BillingSoapClient billingSoapClient;
+    private final InvoicingService invoicingService;
+    private final EventPublisher eventPublisher;
+    private final TransactionTemplate transactionTemplate;
+
+    public ReservationService(ReservationRepository reservationRepository,
+                              ClientRepository clientRepository,
+                              RoomGrpcClient roomGrpcClient,
+                              InvoicingService invoicingService,
+                              EventPublisher eventPublisher,
+                              PlatformTransactionManager transactionManager) {
+        this.reservationRepository = reservationRepository;
+        this.clientRepository = clientRepository;
+        this.roomGrpcClient = roomGrpcClient;
+        this.invoicingService = invoicingService;
+        this.eventPublisher = eventPublisher;
+        this.transactionTemplate = new TransactionTemplate(transactionManager);
+    }
 
     @Transactional
     public ReservationDto createReservation(ReservationInputDto input) {
@@ -38,31 +67,35 @@ public class ReservationService {
             throw new ResourceNotFoundException("Client not found with ID: " + input.getClientId());
         }
 
-        // Check availability via gRPC with deadline + retry
+        // Pré-vérification gRPC CheckAvailability (deadline + retry) : refus rapide et motif clair
         CheckAvailabilityResponse availability = roomGrpcClient.checkAvailability(
                 input.getRoomId(), input.getCheckIn(), input.getCheckOut());
-
         if (!availability.getAvailable()) {
             throw new ConflictException("Room is not available for requested period: " +
                     (availability.getReason().isEmpty() ? "already booked" : availability.getReason()));
         }
 
-        long nights = ChronoUnit.DAYS.between(input.getCheckIn(), input.getCheckOut());
-        BigDecimal pricePerNight = BigDecimal.valueOf(availability.getPricePerNight());
-        BigDecimal totalPrice = pricePerNight.multiply(BigDecimal.valueOf(nights)).setScale(2, RoundingMode.HALF_UP);
+        UUID id = UUID.randomUUID();
+        // Blocage atomique de la chambre ; le devis renvoyé (calculé sous verrou) est figé dans la réservation
+        ReserveRoomResponse reserved = blockRoom(id, input);
+        releaseRoomIfRolledBack(id);
 
         ReservationEntity entity = ReservationEntity.builder()
+                .id(id)
                 .clientId(input.getClientId())
                 .roomId(input.getRoomId())
                 .checkIn(input.getCheckIn())
                 .checkOut(input.getCheckOut())
                 .status(ReservationStatus.CREEE.name())
-                .totalPrice(totalPrice)
                 .invoiceStatus(InvoiceStatus.EN_ATTENTE.name())
+                .createdAt(LocalDateTime.now())
                 .build();
+        applyPrice(entity, reserved);
 
         ReservationEntity saved = reservationRepository.save(entity);
-        log.info("Created reservation {} for client {}", saved.getId(), saved.getClientId());
+        eventPublisher.publishReservation(EventTypes.RESERVATION_CREATED, saved);
+        log.info("Created reservation {} for client {} at {} /night (base {})",
+                saved.getId(), saved.getClientId(), saved.getPricePerNight(), saved.getBasePricePerNight());
         return toReservationDto(saved);
     }
 
@@ -73,6 +106,13 @@ public class ReservationService {
                 .orElseThrow(() -> new ResourceNotFoundException("Reservation not found with ID: " + reservationId));
     }
 
+    @Transactional(readOnly = true)
+    public List<ReservationDto> recentReservations(int limit) {
+        int size = Math.max(1, Math.min(limit, 50));
+        return reservationRepository.findAll(PageRequest.of(0, size, Sort.by(Sort.Direction.DESC, "createdAt")))
+                .stream().map(ReservationService::toReservationDto).toList();
+    }
+
     @Transactional
     public ReservationDto updateReservation(UUID reservationId, ReservationInputDto input) {
         validateDates(input);
@@ -80,6 +120,7 @@ public class ReservationService {
         ReservationEntity reservation = reservationRepository.findById(reservationId)
                 .orElseThrow(() -> new ResourceNotFoundException("Reservation not found with ID: " + reservationId));
 
+        // Une réservation confirmée n'est jamais modifiée : son prix ne peut donc pas changer rétroactivement
         if (!ReservationStatus.CREEE.name().equals(reservation.getStatus())) {
             throw new ConflictException("Reservation can only be modified when in status CREEE. Current status: " + reservation.getStatus());
         }
@@ -88,25 +129,20 @@ public class ReservationService {
             throw new ResourceNotFoundException("Client not found with ID: " + input.getClientId());
         }
 
-        // Re-check room availability via gRPC
-        CheckAvailabilityResponse availability = roomGrpcClient.checkAvailability(
-                input.getRoomId(), input.getCheckIn(), input.getCheckOut());
-
-        if (!availability.getAvailable()) {
-            throw new ConflictException("Room is not available for updated period: " + availability.getReason());
-        }
-
-        long nights = ChronoUnit.DAYS.between(input.getCheckIn(), input.getCheckOut());
-        BigDecimal pricePerNight = BigDecimal.valueOf(availability.getPricePerNight());
-        BigDecimal totalPrice = pricePerNight.multiply(BigDecimal.valueOf(nights)).setScale(2, RoundingMode.HALF_UP);
+        // Déplace le blocage (même reservationId) vers la nouvelle période / chambre.
+        // On n'utilise pas CheckAvailability ici : il verrait le blocage actuel de cette même
+        // réservation comme un conflit (ex. prolongation du séjour). ReserveRoom l'exclut.
+        // Le prix est recalculé, ce qui est permis tant que la réservation n'est pas confirmée.
+        ReserveRoomResponse reserved = blockRoom(reservation.getId(), input);
 
         reservation.setClientId(input.getClientId());
         reservation.setRoomId(input.getRoomId());
         reservation.setCheckIn(input.getCheckIn());
         reservation.setCheckOut(input.getCheckOut());
-        reservation.setTotalPrice(totalPrice);
+        applyPrice(reservation, reserved);
 
         ReservationEntity updated = reservationRepository.save(reservation);
+        eventPublisher.publishReservation(EventTypes.RESERVATION_UPDATED, updated);
         log.info("Updated reservation {}", updated.getId());
         return toReservationDto(updated);
     }
@@ -123,58 +159,93 @@ public class ReservationService {
             throw new ConflictException("Cannot cancel reservation in status: " + currentStatus);
         }
 
+        // Libère la chambre côté room-service. Si room-service est indisponible,
+        // l'annulation échoue (503) plutôt que de laisser la chambre bloquée à tort.
+        roomGrpcClient.releaseRoom(reservation.getId().toString());
+
         reservation.setStatus(ReservationStatus.ANNULEE.name());
         ReservationEntity updated = reservationRepository.save(reservation);
+        // Événement Kafka : la liste d'attente et le dashboard réagissent à l'annulation
+        eventPublisher.publishReservation(EventTypes.RESERVATION_CANCELLED, updated);
         log.info("Cancelled reservation {}", updated.getId());
         return toReservationDto(updated);
     }
 
-    @Transactional
+    /**
+     * Confirmation en deux temps :
+     * 1) transaction : statut CONFIRMEE + demande de facturation EN_ATTENTE persistée + événement ;
+     * 2) après validation, tentative immédiate de facturation SOAP (circuit breaker).
+     * Si billing-service est en panne, la demande reste EN_ATTENTE et sera rejouée automatiquement.
+     */
     public ReservationDto confirmReservation(UUID reservationId) {
-        ReservationEntity reservation = reservationRepository.findById(reservationId)
-                .orElseThrow(() -> new ResourceNotFoundException("Reservation not found with ID: " + reservationId));
+        transactionTemplate.executeWithoutResult(tx -> {
+            ReservationEntity reservation = reservationRepository.findById(reservationId)
+                    .orElseThrow(() -> new ResourceNotFoundException("Reservation not found with ID: " + reservationId));
 
-        // Permitted transitions: CREEE -> CONFIRMEE only
-        if (!ReservationStatus.CREEE.name().equals(reservation.getStatus())) {
-            throw new ConflictException("Only reservations in status CREEE can be confirmed. Current status: " + reservation.getStatus());
-        }
-
-        reservation.setStatus(ReservationStatus.CONFIRMEE.name());
-
-        long nights = ChronoUnit.DAYS.between(reservation.getCheckIn(), reservation.getCheckOut());
-        BigDecimal pricePerNight = reservation.getTotalPrice().divide(BigDecimal.valueOf(nights), 2, RoundingMode.HALF_UP);
-
-        // Call SOAP billing-service with Resilience4j Circuit Breaker
-        try {
-            InvoiceDto invoice = billingSoapClient.generateInvoice(
-                    reservation.getId().toString(),
-                    reservation.getClientId().toString(),
-                    (int) nights,
-                    pricePerNight
-            );
-
-            if (InvoiceStatus.EMISE.equals(invoice.getStatus())) {
-                reservation.setInvoiceStatus(InvoiceStatus.EMISE.name());
-            } else {
-                reservation.setInvoiceStatus(InvoiceStatus.EN_ATTENTE.name());
+            // Permitted transitions: CREEE -> CONFIRMEE only
+            if (!ReservationStatus.CREEE.name().equals(reservation.getStatus())) {
+                throw new ConflictException("Only reservations in status CREEE can be confirmed. Current status: " + reservation.getStatus());
             }
-        } catch (Exception e) {
-            log.warn("SOAP invoice generation failed or circuit breaker active. Fallback applied: invoiceStatus=EN_ATTENTE. Reason: {}", e.getMessage());
-            reservation.setInvoiceStatus(InvoiceStatus.EN_ATTENTE.name());
-        }
 
-        ReservationEntity updated = reservationRepository.save(reservation);
-        log.info("Confirmed reservation {} with invoiceStatus {}", updated.getId(), updated.getInvoiceStatus());
-        return toReservationDto(updated);
+            reservation.setStatus(ReservationStatus.CONFIRMEE.name());
+            reservation.setInvoiceStatus(InvoiceStatus.EN_ATTENTE.name());
+            reservationRepository.save(reservation);
+            invoicingService.registerRequest(reservation);
+            eventPublisher.publishReservation(EventTypes.RESERVATION_CONFIRMED, reservation);
+        });
+
+        invoicingService.attempt(reservationId);
+
+        ReservationDto confirmed = getReservation(reservationId);
+        log.info("Confirmed reservation {} with invoiceStatus {}", reservationId, confirmed.getInvoiceStatus());
+        return confirmed;
     }
 
-    @Transactional(readOnly = true)
-    public InvoiceDto getReservationInvoice(UUID reservationId) {
-        if (!reservationRepository.existsById(reservationId)) {
-            throw new ResourceNotFoundException("Reservation not found with ID: " + reservationId);
+    /** Bloque la chambre via gRPC ReserveRoom ; renvoie le devis figé, ou lève 409 si refusé. */
+    private ReserveRoomResponse blockRoom(UUID reservationId, ReservationInputDto input) {
+        ReserveRoomResponse reserved = roomGrpcClient.reserveRoom(
+                reservationId.toString(), input.getRoomId(), input.getCheckIn(), input.getCheckOut());
+        if (!reserved.getReserved()) {
+            throw new ConflictException("Room is not available for requested period: " +
+                    (reserved.getReason().isEmpty() ? "already booked" : reserved.getReason()));
         }
+        return reserved;
+    }
 
-        return billingSoapClient.getInvoice(reservationId.toString());
+    /** Si la transaction de création échoue après le blocage, la chambre est libérée (pas de blocage orphelin). */
+    private void releaseRoomIfRolledBack(UUID reservationId) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCompletion(int status) {
+                if (status == STATUS_ROLLED_BACK) {
+                    try {
+                        roomGrpcClient.releaseRoom(reservationId.toString());
+                        log.warn("Creation of reservation {} rolled back: room hold released", reservationId);
+                    } catch (Exception e) {
+                        log.error("Could not release room hold {} after rollback: {}", reservationId, e.getMessage());
+                    }
+                }
+            }
+        });
+    }
+
+    /** Fige le prix du devis dans la réservation (prix initial, prix ajusté, raisons). */
+    public static void applyPrice(ReservationEntity reservation, ReserveRoomResponse reserved) {
+        PricingDto pricing = RoomMapper.toPricingDto(reserved.getQuote());
+        BigDecimal pricePerNight = BigDecimal.valueOf(reserved.getPricePerNight()).setScale(2, RoundingMode.HALF_UP);
+        BigDecimal basePricePerNight = pricing != null
+                ? BigDecimal.valueOf(pricing.getBasePricePerNight()).setScale(2, RoundingMode.HALF_UP)
+                : pricePerNight;
+        long nights = ChronoUnit.DAYS.between(reservation.getCheckIn(), reservation.getCheckOut());
+
+        reservation.setPricePerNight(pricePerNight);
+        reservation.setBasePricePerNight(basePricePerNight);
+        reservation.setTotalPrice(pricePerNight.multiply(BigDecimal.valueOf(nights)).setScale(2, RoundingMode.HALF_UP));
+        reservation.setPricingDetails(writePricing(pricing));
+        reservation.setPricedAt(LocalDateTime.now());
     }
 
     private void validateDates(ReservationInputDto input) {
@@ -186,6 +257,37 @@ public class ReservationService {
         }
     }
 
+    public static String writePricing(PricingDto pricing) {
+        if (pricing == null) {
+            return null;
+        }
+        try {
+            return JSON.writeValueAsString(pricing);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    public static PricingDto readPricing(String json) {
+        if (json == null || json.isBlank()) {
+            return null;
+        }
+        try {
+            return JSON.readValue(json, PricingDto.class);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Prix par nuit figé ; pour les réservations antérieures à la tarification dynamique, déduit du total. */
+    public static BigDecimal fixedPricePerNight(ReservationEntity r) {
+        if (r.getPricePerNight() != null) {
+            return r.getPricePerNight();
+        }
+        long nights = Math.max(1, ChronoUnit.DAYS.between(r.getCheckIn(), r.getCheckOut()));
+        return r.getTotalPrice().divide(BigDecimal.valueOf(nights), 2, RoundingMode.HALF_UP);
+    }
+
     public static ReservationDto toReservationDto(ReservationEntity entity) {
         return ReservationDto.builder()
                 .id(entity.getId())
@@ -195,6 +297,9 @@ public class ReservationService {
                 .checkOut(entity.getCheckOut())
                 .status(ReservationStatus.valueOf(entity.getStatus()))
                 .totalPrice(entity.getTotalPrice() != null ? entity.getTotalPrice().doubleValue() : null)
+                .basePricePerNight(entity.getBasePricePerNight() != null ? entity.getBasePricePerNight().doubleValue() : null)
+                .pricePerNight(entity.getPricePerNight() != null ? entity.getPricePerNight().doubleValue() : null)
+                .pricing(readPricing(entity.getPricingDetails()))
                 .invoiceStatus(InvoiceStatus.valueOf(entity.getInvoiceStatus()))
                 .createdAt(entity.getCreatedAt())
                 .build();

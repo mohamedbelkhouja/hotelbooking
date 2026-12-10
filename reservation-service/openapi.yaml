@@ -6,19 +6,146 @@ info:
     API REST publique (via api-gateway) pour consulter les chambres,
     gérer les clients et le cycle de vie des réservations
     (CREEE → CONFIRMEE / ANNULEE).
+
+    Authentification : POST /auth/login renvoie un jeton JWT à envoyer dans
+    `Authorization: Bearer <jeton>`. Trois acteurs : CLIENT (ses propres données),
+    RECEPTIONNISTE (toutes les réservations, supervision) et ADMIN (en plus : comptes).
+    Sans jeton : 401 ; rôle ou propriétaire incorrect : 403.
 servers:
   - url: http://localhost:8080/api/v1
     description: Via API Gateway
 
+security:
+  - bearerAuth: []
+
 tags:
+  - name: Auth
   - name: Rooms
   - name: Clients
   - name: Reservations
+  - name: Waitlist
+  - name: Invoices
 
 paths:
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Se connecter (tous les acteurs)
+      operationId: login
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoginRequest' }
+      responses:
+        '200':
+          description: Jeton JWT
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/TokenResponse' } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /auth/register:
+    post:
+      tags: [Auth]
+      summary: Inscription d'un client (crée le client et son compte CLIENT)
+      operationId: register
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RegisterRequest' }
+      responses:
+        '201':
+          description: Compte créé, jeton JWT
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/TokenResponse' } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Compte connecté
+      operationId: me
+      responses:
+        '200':
+          description: Compte
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/User' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /auth/me/password:
+    put:
+      tags: [Auth]
+      summary: Changer son mot de passe
+      operationId: changePassword
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [currentPassword, newPassword]
+              properties:
+                currentPassword: { type: string }
+                newPassword: { type: string, minLength: 8, maxLength: 72 }
+      responses:
+        '204': { description: Mot de passe modifié }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /auth/users:
+    get:
+      tags: [Auth]
+      summary: Lister les comptes (ADMIN)
+      operationId: listUsers
+      responses:
+        '200':
+          description: Comptes
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/User' } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [Auth]
+      summary: Créer un compte (ADMIN tout rôle ; RECEPTIONNISTE compte CLIENT d'un client existant)
+      operationId: createUser
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateUserRequest' }
+      responses:
+        '201':
+          description: Compte créé
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/User' } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /auth/users/{userId}/enabled:
+    put:
+      tags: [Auth]
+      summary: Activer / désactiver un compte (ADMIN)
+      operationId: setUserEnabled
+      parameters:
+        - { name: userId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: value, in: query, required: true, schema: { type: boolean } }
+      responses:
+        '200':
+          description: Compte mis à jour
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/User' } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
   /rooms/available:
     get:
       tags: [Rooms]
+      security: []
       summary: Consulter les chambres disponibles sur une période
       description: Délègue à room-service (gRPC StreamAvailableRooms).
       operationId: listAvailableRooms
@@ -113,6 +240,18 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
 
   /reservations:
+    get:
+      tags: [Reservations]
+      summary: Réservations les plus récentes (utilisé par le dashboard)
+      operationId: listRecentReservations
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, default: 10 } }
+      responses:
+        '200':
+          description: Réservations, plus récentes d'abord
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/Reservation' } }
     post:
       tags: [Reservations]
       summary: Créer une réservation
@@ -191,9 +330,11 @@ paths:
       tags: [Reservations]
       summary: Confirmer une réservation et déclencher la facturation
       description: |
-        Appelle billing-service (SOAP `generateInvoice`) protégé par un
-        circuit breaker. En cas d'échec, la réservation est confirmée avec
-        une facture « EN_ATTENTE » (méthode de repli).
+        Confirme la réservation et enregistre la demande de facture EN_ATTENTE
+        dans la même transaction, puis tente l'appel SOAP `generateInvoice`
+        (circuit breaker + délai 3 s). Si billing-service est indisponible, la
+        réservation reste confirmée avec `invoiceStatus = EN_ATTENTE` ; la reprise
+        est automatique et le statut passe à EMISE seulement après émission réelle.
       operationId: confirmReservation
       responses:
         '200':
@@ -210,7 +351,7 @@ paths:
     get:
       tags: [Reservations]
       summary: Obtenir la facture d'une réservation
-      description: Délègue à billing-service (SOAP `getInvoice`).
+      description: Délègue à billing-service (SOAP `getInvoice`). Tant que la facture est EN_ATTENTE, renvoie 202 avec l'état de la demande.
       operationId: getReservationInvoice
       responses:
         '200':
@@ -218,9 +359,166 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Invoice' }
+        '202':
+          description: Facture en attente (reprise automatique en cours)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InvoiceRequest' }
         '404': { $ref: '#/components/responses/NotFound' }
 
+  /rooms/recommendations:
+    get:
+      tags: [Rooms]
+      security: []
+      summary: Recommandation de chambres (score pondéré explicable, gRPC RecommendRooms)
+      operationId: recommendRooms
+      parameters:
+        - { name: checkIn, in: query, required: true, schema: { type: string, format: date } }
+        - { name: checkOut, in: query, required: true, schema: { type: string, format: date } }
+        - { name: clientId, in: query, description: "Historique de séjours pris en compte", schema: { type: string, format: uuid } }
+        - { name: guests, in: query, schema: { type: integer } }
+        - { name: budget, in: query, description: "Budget par nuit", schema: { type: number } }
+        - { name: view, in: query, schema: { type: string, example: MER } }
+        - { name: floor, in: query, schema: { type: integer } }
+        - { name: amenities, in: query, style: form, explode: true, schema: { type: array, items: { type: string } } }
+        - { name: type, in: query, schema: { $ref: '#/components/schemas/RoomType' } }
+        - { name: limit, in: query, schema: { type: integer, default: 5, maximum: 20 } }
+      responses:
+        '200':
+          description: Chambres classées, score /100 et détail par critère
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Recommendations' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+
+  /waitlist:
+    post:
+      tags: [Waitlist]
+      summary: S'inscrire sur la liste d'attente (uniquement si aucune chambre compatible n'est libre)
+      operationId: joinWaitlist
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/WaitlistJoin' }
+      responses:
+        '201':
+          description: Inscription créée
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WaitlistEntry' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+    get:
+      tags: [Waitlist]
+      summary: Inscriptions actives (en attente ou avec une proposition en cours)
+      operationId: listWaitlist
+      responses:
+        '200':
+          description: Inscriptions actives
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/WaitlistEntry' } }
+
+  /waitlist/{entryId}:
+    parameters:
+      - { name: entryId, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [Waitlist]
+      summary: Consulter une inscription et sa proposition en cours
+      operationId: getWaitlistEntry
+      responses:
+        '200':
+          description: Inscription
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WaitlistEntry' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Waitlist]
+      summary: Se désinscrire (une proposition en cours est annulée et la chambre remise en jeu)
+      operationId: cancelWaitlistEntry
+      responses:
+        '200':
+          description: Inscription annulée
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WaitlistEntry' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /clients/{clientId}/waitlist:
+    parameters:
+      - { $ref: '#/components/parameters/ClientId' }
+    get:
+      tags: [Waitlist]
+      summary: Inscriptions d'un client
+      operationId: listClientWaitlist
+      responses:
+        '200':
+          description: Inscriptions du client
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/WaitlistEntry' } }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /waitlist/offers/{offerId}/accept:
+    parameters:
+      - { name: offerId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [Waitlist]
+      summary: Accepter une proposition (crée la réservation au prix proposé)
+      operationId: acceptOffer
+      responses:
+        '201':
+          description: Réservation créée (id = id de la proposition)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Reservation' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /waitlist/offers/{offerId}/decline:
+    parameters:
+      - { name: offerId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [Waitlist]
+      summary: Refuser une proposition (elle passe au client suivant)
+      operationId: declineOffer
+      responses:
+        '200':
+          description: Proposition refusée
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WaitlistOffer' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /invoices/pending:
+    get:
+      tags: [Invoices]
+      summary: Factures en attente et état du circuit breaker « billing »
+      operationId: pendingInvoices
+      responses:
+        '200':
+          description: File EN_ATTENTE
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  circuitBreakerState: { type: string, enum: [CLOSED, OPEN, HALF_OPEN, DISABLED, FORCED_OPEN] }
+                  failureRate: { type: number }
+                  pendingCount: { type: integer }
+                  pending: { type: array, items: { $ref: '#/components/schemas/InvoiceRequest' } }
+
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
   parameters:
     ClientId:
       name: clientId
@@ -234,6 +532,49 @@ components:
       schema: { type: string, format: uuid }
 
   schemas:
+    Role:
+      type: string
+      enum: [CLIENT, RECEPTIONNISTE, ADMIN]
+    LoginRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username: { type: string, example: reception }
+        password: { type: string, format: password }
+    RegisterRequest:
+      type: object
+      required: [firstName, lastName, email, password]
+      properties:
+        firstName: { type: string, maxLength: 80 }
+        lastName: { type: string, maxLength: 80 }
+        email: { type: string, format: email }
+        phone: { type: string }
+        password: { type: string, format: password, minLength: 8, maxLength: 72 }
+    CreateUserRequest:
+      type: object
+      required: [username, password, role]
+      properties:
+        username: { type: string, maxLength: 150 }
+        password: { type: string, format: password, minLength: 8, maxLength: 72 }
+        role: { $ref: '#/components/schemas/Role' }
+        clientId: { type: string, format: uuid, description: Obligatoire pour CLIENT, interdit sinon }
+    User:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        username: { type: string }
+        role: { $ref: '#/components/schemas/Role' }
+        clientId: { type: string, format: uuid, nullable: true }
+        enabled: { type: boolean }
+        createdAt: { type: string, format: date-time }
+        lastLoginAt: { type: string, format: date-time, nullable: true }
+    TokenResponse:
+      type: object
+      properties:
+        accessToken: { type: string }
+        tokenType: { type: string, example: Bearer }
+        expiresIn: { type: integer, description: Durée de validité en secondes }
+        user: { $ref: '#/components/schemas/User' }
     RoomType:
       type: string
       enum: [SIMPLE, DOUBLE, SUITE]
@@ -253,7 +594,12 @@ components:
         number: { type: string, example: "204" }
         type: { $ref: '#/components/schemas/RoomType' }
         capacity: { type: integer, example: 2 }
-        pricePerNight: { type: number, format: double, example: 120.0 }
+        pricePerNight: { type: number, format: double, example: 120.0, description: Prix ajusté (tarification dynamique) }
+        basePricePerNight: { type: number, format: double }
+        view: { type: string, example: MER }
+        floor: { type: integer }
+        amenities: { type: array, items: { type: string } }
+        pricing: { $ref: '#/components/schemas/Pricing' }
 
     ClientInput:
       type: object
@@ -290,6 +636,9 @@ components:
         checkOut: { type: string, format: date }
         status: { $ref: '#/components/schemas/ReservationStatus' }
         totalPrice: { type: number, format: double }
+        basePricePerNight: { type: number, format: double, description: Prix catalogue au moment de la réservation }
+        pricePerNight: { type: number, format: double, description: Prix ajusté figé dans la réservation }
+        pricing: { $ref: '#/components/schemas/Pricing' }
         invoiceStatus: { $ref: '#/components/schemas/InvoiceStatus' }
         createdAt: { type: string, format: date-time }
 
@@ -313,7 +662,110 @@ components:
         message: { type: string }
         path: { type: string }
 
+    Pricing:
+      type: object
+      description: Devis dynamique - prix initial, prix ajusté et raisons
+      properties:
+        basePricePerNight: { type: number }
+        adjustedPricePerNight: { type: number }
+        totalAdjustmentPercent: { type: number }
+        rawAdjustmentPercent: { type: number, description: Somme avant garde-fou }
+        capped: { type: boolean }
+        adjustments:
+          type: array
+          items:
+            type: object
+            properties:
+              code: { type: string, example: OCCUPATION_ELEVEE }
+              label: { type: string }
+              percent: { type: number }
+        computedAt: { type: string, format: date-time }
+    Recommendations:
+      type: object
+      properties:
+        profileSummary: { type: string }
+        candidatesEvaluated: { type: integer }
+        recommendations:
+          type: array
+          items:
+            type: object
+            properties:
+              room: { $ref: '#/components/schemas/Room' }
+              score: { type: integer, minimum: 0, maximum: 100 }
+              summary: { type: string }
+              details:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    criterion: { type: string, enum: [BUDGET, CAPACITE, VUE, ETAGE, EQUIPEMENTS, HISTORIQUE, DISPONIBILITE] }
+                    weight: { type: number }
+                    points: { type: number }
+                    applicable: { type: boolean }
+                    explanation: { type: string }
+    WaitlistJoin:
+      type: object
+      required: [clientId, checkIn, checkOut]
+      properties:
+        clientId: { type: string, format: uuid }
+        roomType: { $ref: '#/components/schemas/RoomType' }
+        minCapacity: { type: integer, minimum: 1 }
+        checkIn: { type: string, format: date }
+        checkOut: { type: string, format: date }
+        contactEmail: { type: string, format: email }
+        contactPhone: { type: string }
+    WaitlistOffer:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        entryId: { type: string, format: uuid }
+        roomId: { type: string }
+        checkIn: { type: string, format: date }
+        checkOut: { type: string, format: date }
+        basePricePerNight: { type: number }
+        pricePerNight: { type: number }
+        totalPrice: { type: number }
+        pricing: { $ref: '#/components/schemas/Pricing' }
+        status: { type: string, enum: [ENVOYEE, ACCEPTEE, REFUSEE, EXPIREE, ANNULEE] }
+        expiresAt: { type: string, format: date-time }
+        secondsRemaining: { type: integer }
+        acceptUrl: { type: string }
+        declineUrl: { type: string }
+    WaitlistEntry:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        clientId: { type: string, format: uuid }
+        roomType: { type: string }
+        minCapacity: { type: integer }
+        checkIn: { type: string, format: date }
+        checkOut: { type: string, format: date }
+        status: { type: string, enum: [EN_ATTENTE, PROPOSITION_ENVOYEE, CONVERTIE, REFUSEE, EXPIREE, ANNULEE] }
+        loyaltyTier: { type: string, enum: [BRONZE, ARGENT, OR] }
+        priorityRank: { type: integer, description: Rang au moment de la consultation }
+        priorityRule: { type: string }
+        createdAt: { type: string, format: date-time }
+        currentOffer: { $ref: '#/components/schemas/WaitlistOffer' }
+    InvoiceRequest:
+      type: object
+      properties:
+        reservationId: { type: string, format: uuid }
+        status: { $ref: '#/components/schemas/InvoiceStatus' }
+        attempts: { type: integer }
+        lastError: { type: string }
+        nextAttemptAt: { type: string, format: date-time }
+        invoiceId: { type: string }
+        message: { type: string }
+
   responses:
+    Unauthorized:
+      description: Non connecté, jeton invalide ou expiré, ou identifiants incorrects
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/Error' } }
+    Forbidden:
+      description: Rôle insuffisant ou ressource d'un autre client
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/Error' } }
     BadRequest:
       description: Requête invalide
       content:
