@@ -1,6 +1,6 @@
 # 🏨 HotelBooking - Mini-Projet Architecture SOA & Services Web
 
-> **Système distribué de gestion et de réservation d'hôtel basé sur une architecture microservices polyglotte en protocoles : REST (OpenAPI 3), gRPC (Protobuf v3) et SOAP (Contract-First XSD/WSDL).**  
+> **Système distribué de gestion et de réservation d'hôtel basé sur une architecture microservices polyglotte en protocoles : REST (OpenAPI 3), gRPC (Protobuf v3), SOAP (Contract-First XSD/WSDL) et événements Kafka.**  
 > *3ème année Licence Génie Logiciel et SI - Architecture SOA & Services Web.*
 
 ---
@@ -26,39 +26,51 @@
 
 ## 🏛 Vue d'ensemble et Architecture
 
-Le système permet aux clients de consulter les chambres disponibles, de réserver, de suivre leurs réservations et de recevoir une facture officielle.  
+Le système permet aux clients de consulter les chambres disponibles, d'obtenir des recommandations et un devis dynamique, de réserver, de suivre leurs réservations, de s'inscrire sur une liste d'attente et de recevoir une facture officielle. Le personnel dispose d'un espace de pilotage en temps réel.  
 La disponibilité est vérifiée en temps réel, le cycle de vie des réservations est strictement contrôlé, et chaque microservice possède sa propre base de données dédiée (**Database per Service**, aucune base partagée).
 
-```
-                      +-----------------------------+
-                      |     Client Web / Mobile     |
-                      +-----------------------------+
-                                     | HTTP / JSON
-                                     v
-                      +-----------------------------+
-                      |     api-gateway :8080       |
-                      |  Routage, Rate Limiter      |
-                      +-----------------------------+
-                                     | REST /api/v1
-                                     v
-                      +-----------------------------+       +-------------------+
-                      |  reservation-service :8081  | <---> |  DB reservations  |
-                      |  REST OpenAPI /api/v1       |       |  PostgreSQL 16    |
-                      +-----------------------------+       +-------------------+
-                         /                       \
-        gRPC + deadline /                         \ SOAP + Circuit Breaker
-       + retry backoff /                           \ (Resilience4j)
-                      v                             v
-       +-------------------------+       +-------------------------+
-       |   room-service :9090    |       |  billing-service :8083  |
-       |   gRPC - Disponibilité  |       |  SOAP - Facturation     |
-       +-------------------------+       +-------------------------+
-                    |                                 |
-                    v                                 v
-         +--------------------+             +--------------------+
-         |   DB chambres      |             |   DB factures      |
-         |   PostgreSQL 16    |             |   MySQL 8.4        |
-         +--------------------+             +--------------------+
+```text
+                      +-----------------------------------+
+                      |   frontend :3000 (Lumière)        |
+                      |   React 19 / Vite / Nginx         |
+                      +-----------------------------------+
+                                       | /api/v1, /dashboard (SSE)
+                                       v
+                      +-----------------------------------+       +-------------------+
+                      |       api-gateway :8080           | <---> |    Redis 7        |
+                      |  Routage, JWT dashboard, RateLim  |       |  Rate Limiting    |
+                      +-----------------------------------+       +-------------------+
+                           /                         \
+        REST /api/v1      /                           \  /dashboard/** (SSE)
+                         v                             v
+      +-----------------------------+       +-----------------------------+
+      |  reservation-service :8081  | <---- |   dashboard-service :8084   |
+      |  REST OpenAPI, JWT, Outbox  | REST  |   SSE, suivi temps réel     |
+      +-----------------------------+       +-----------------------------+
+          |            |            \                  /        ^
+          |            |             \ Kafka          / gRPC    | Kafka
+          |            |              v              /          |
+          |            |     +-------------------------+        |
+          |            |     |     kafka :9092/9094    |--------+
+          |            |     |  Topic: hotel.events    |
+          |            |     +-------------------------+
+          |            |
+   gRPC + deadline     | SOAP + Circuit Breaker
+   + retry backoff     | (Resilience4j)
+          v            v
++-------------------------+       +-------------------------+
+|   room-service :9090    |       |  billing-service :8083  |
+|   HTTP :8082 | gRPC     |       |  SOAP - Facturation     |
++-------------------------+       +-------------------------+
+          |                                   |
+          v                                   v
++-------------------------+       +-------------------------+
+|  DB chambres (PG 16)    |       |  DB factures (MySQL 8)  |
++-------------------------+       +-------------------------+
+
+  +-------------------------+
+  | DB reservations (PG 16) |  <---> reservation-service :8081
+  +-------------------------+
 ```
 
 ---
@@ -67,10 +79,12 @@ La disponibilité est vérifiée en temps réel, le cycle de vie des réservatio
 
 | Service | Port | Responsabilités / Ressources | Protocole / Style | Justification | Base de Données |
 | :--- | :---: | :--- | :--- | :--- | :--- |
-| **`api-gateway`** | `8080` | Point d'entrée unique, routage `/api/v1/**`, limitation de débit (*RequestRateLimiter* Redis). | Spring Cloud Gateway | Masque le découpage interne et protège l'infrastructure contre les surcharges. | Redis 7 (Cache / Rate limit) |
-| **`reservation-service`** | `8081` | Gestion des clients et cycle de vie des réservations (`CREEE`, `CONFIRMEE`, `ANNULEE`). Orchestrateur métier. | REST (OpenAPI 3, `/api/v1`) | Exposé aux clients web et mobiles : JSON lisible, cache HTTP, API publique standard. | PostgreSQL 16 (`reservations`) |
-| **`room-service`** | `9090` (gRPC)<br>`8082` (HTTP) | Catalogue des chambres, tarification et calcul de disponibilité en temps réel. | gRPC (`room.proto`) | Échanges internes fréquents et hautement performants : RPC unaire `CheckAvailability`, RPC streaming serveur `StreamAvailableRooms`. | PostgreSQL 16 (`chambres`) |
-| **`billing-service`** | `8083` | Génération et consultation des factures comptables. | SOAP Contract-First (`billing.xsd`, `billing.wsdl`) | Simule l'interopérabilité avec un système comptable ou financier hérité imposant un contrat XML/SOAP strict avec SOAP Faults. | MySQL 8.4 (`factures`) |
+| **`frontend`** | `3000` | Interface web **Lumière** (vitrine, réservation, recommandations, liste d'attente, facturation, clients, équipe, tableau de bord temps réel). | React 19 / Vite 6 / Chakra UI v3 / Nginx | Offre une expérience client et personnel unifiée ; Nginx relaie `/api/v1` et `/dashboard` (SSE) vers l'API Gateway. | — |
+| **`api-gateway`** | `8080` | Point d'entrée unique, routage `/api/v1/**` et `/dashboard/**`, sécurité JWT du dashboard, limitation de débit (*RequestRateLimiter* Redis). | Spring Cloud Gateway | Masque le découpage interne, protège l'infrastructure contre les surcharges et centralise le routage SSE. | Redis 7 (Cache / Rate limit) |
+| **`reservation-service`** | `8081` | Gestion des clients, authentification JWT/BCrypt, cycle de vie des réservations (`CREEE`, `CONFIRMEE`, `ANNULEE`), liste d'attente, outbox Kafka, reprise de facturation. | REST (OpenAPI 3, `/api/v1`) | Exposé aux clients web et mobiles : JSON lisible, cache HTTP, API publique standard. | PostgreSQL 16 (`reservations`) |
+| **`room-service`** | `9090` (gRPC)<br>`8082` (HTTP) | Catalogue des chambres, tarification dynamique, recommandation explicable, occupation et calcul de disponibilité atomique. | gRPC (`room.proto`) | Échanges internes fréquents et performants : `CheckAvailability`, `StreamAvailableRooms`, `ReserveRoom`, `ReleaseRoom`, `RecommendRooms`, `GetOccupancy`. | PostgreSQL 16 (`chambres`) |
+| **`billing-service`** | `8083` | Génération et consultation idempotentes des factures comptables. | SOAP Contract-First (`billing.xsd`, `billing.wsdl`) | Simule l'interopérabilité avec un système comptable ou financier hérité imposant un contrat XML/SOAP strict avec SOAP Faults. | MySQL 8.4 (`factures`) |
+| **`dashboard-service`** | `8084` | Supervision en temps réel : occupation, disponibilités sur 14 nuits, réservations récentes, liste d'attente, factures en attente et flux d'événements. | SSE (`/dashboard/stream`) + REST + gRPC + Kafka | Découple la supervision temps réel de la couche transactionnelle grâce aux événements Kafka et aux flux SSE. | — (état calculé en direct) |
 
 ---
 
@@ -80,9 +94,9 @@ Le cycle de vie d'une réservation est soumis aux règles de transition d'états
 
 | Transition | Déclencheur HTTP | Statut Résultat | Action déclenchée |
 | :--- | :--- | :---: | :--- |
-| **`CREEE → CONFIRMEE`** | `POST /api/v1/reservations/{id}/confirm` | `CONFIRMEE` | Appel SOAP vers `billing-service` pour générer la facture (statut facture `EMISE`). En cas de panne SOAP, repli avec statut facture `EN_ATTENTE`. |
-| **`CREEE → ANNULEE`** | `DELETE /api/v1/reservations/{id}` | `ANNULEE` | Annulation logique de la réservation. |
-| **`CONFIRMEE → ANNULEE`** | `DELETE /api/v1/reservations/{id}` | `ANNULEE` | Annulation logique d'une réservation confirmée. |
+| **`CREEE → CONFIRMEE`** | `POST /api/v1/reservations/{id}/confirm` | `CONFIRMEE` | Appel SOAP vers `billing-service` pour générer la facture (statut facture `EMISE`). En cas de panne SOAP, demande enregistrée `EN_ATTENTE` avec reprise automatique. |
+| **`CREEE → ANNULEE`** | `DELETE /api/v1/reservations/{id}` | `ANNULEE` | Annulation logique de la réservation, libération gRPC de la chambre et publication `RESERVATION_CANCELLED` sur Kafka. |
+| **`CONFIRMEE → ANNULEE`** | `DELETE /api/v1/reservations/{id}` | `ANNULEE` | Annulation logique d'une réservation confirmée, libération gRPC de la chambre et déclenchement éventuel de la liste d'attente. |
 | **`Toute autre transition`** | Requête invalide (ex: modifier une annulée) | **409 Conflict** | Rejet automatique avec message explicite. |
 
 > **Règle de modification (`PUT /api/v1/reservations/{id}`)** : Autorisée **exclusivement** lorsque la réservation est au statut `CREEE`. Toute tentative sur une réservation confirmée ou annulée renvoie un code **409 Conflict**.
@@ -91,14 +105,15 @@ Le cycle de vie d'une réservation est soumis aux règles de transition d'états
 
 ## 🛠 Socle Technique & Prérequis
 
-- **Java 17 LTS**
-- **Spring Boot 3.3.5** & **Spring Cloud 2023.0.3**
-- **Docker** et **Docker Compose v2+**
-- **Maven 3.9+** (ou Maven Wrapper)
-- **Bases de données** : PostgreSQL 16, MySQL 8.4
-- **Cache / NoSQL** : Redis 7 (Alpine)
+- **Backend** : Java 17 LTS, Spring Boot 3.3.5, Spring Cloud 2023.0.3, gRPC 1.63.0 / Protobuf 3.25.5
+- **Frontend** : React 19, TypeScript 5.7, Vite 6, Chakra UI v3, Lucide React, Nginx
+- **Messagerie & Temps réel** : Apache Kafka 3.8.0 (mode KRaft, topic `hotel.events`), Outbox transactionnel, Server-Sent Events (SSE)
+- **Sécurité** : JWT (HS256) + hachage BCrypt
+- **Bases de données** : PostgreSQL 16 (`reservations`, `chambres`), MySQL 8.4 (`factures`)
+- **Cache / Rate limiting** : Redis 7 (Alpine)
 - **Migrations de schéma** : Flyway (intégré au démarrage de chaque service)
-- **Résilience** : Resilience4j (Circuit Breaker, TimeLimiter)
+- **Résilience** : Resilience4j 2.2.0 (Circuit Breaker, TimeLimiter)
+- **Conteneurisation & Build** : Docker, Docker Compose v2+, Maven 3.9+
 - **CI / CD** : Workflow GitHub Actions (`.github/workflows/ci.yml`)
 
 ---
@@ -107,19 +122,32 @@ Le cycle de vie d'une réservation est soumis aux règles de transition d'états
 
 ```text
 hotelbooking/
-├── .env                                # Variables d'environnement pour bases de données et services
-├── docker-compose.yml                  # Définition des 8 conteneurs (4 microservices + 3 DB + Redis)
-├── pom.xml                             # Parent POM multi-modules Maven
+├── .env.example                        # Modèle des variables d'environnement locales
+├── docker-compose.yml                  # 11 conteneurs (frontend, 5 microservices, Kafka, 3 DB, Redis)
+├── pom.xml                             # Parent POM multi-modules Maven (5 modules backend)
 ├── test-scenario.ps1                   # Script automatisé de test de bout en bout (PowerShell)
 ├── test-scenario.sh                    # Script automatisé de test de bout en bout (Bash)
+├── demo-panne-billing.ps1              # Démonstration de résilience (panne & reprise billing-service)
+├── run-build.ps1                       # Script utilitaire local de build Maven (PowerShell)
+├── run-docker.ps1                      # Script utilitaire local de lancement Docker Compose
 ├── .github/
 │   └── workflows/ci.yml                # Pipeline CI d'intégration continue
+├── frontend/
+│   ├── Dockerfile                      # Build Vite + serveur Nginx
+│   ├── nginx.conf                      # Reverse proxy /api/v1 et /dashboard (SSE)
+│   ├── index.html                      # Point d'entrée HTML (thème Lumière)
+│   ├── package.json                    # Dépendances React 19, Vite 6, Chakra UI v3, Lucide
+│   ├── vite.config.ts                  # Proxy dev vers http://localhost:8080
+│   ├── public/images/                  # Visuels éditoriaux Lumière (hero & collections)
+│   └── src/                            # App.tsx, pages.tsx, api.ts, ui.tsx, types.ts, styles.css
 ├── api-gateway/
-│   ├── Dockerfile                      # Multi-stage build Docker
+│   ├── Dockerfile
 │   ├── pom.xml
 │   └── src/main/
-│       ├── java/tn/hotel/gateway/      # Spring Cloud Gateway + IP KeyResolver
-│       └── resources/application.yml   # Routage /api/v1 et Redis RequestRateLimiter
+│       ├── java/tn/hotel/gateway/      # Spring Cloud Gateway, RateLimiterConfig, SecurityConfig
+│       └── resources/
+│           ├── application.yml         # Routage /api/v1 & /dashboard + Redis RequestRateLimiter
+│           └── static/login.html
 ├── reservation-service/
 │   ├── Dockerfile
 │   ├── openapi.yaml                    # Contrat OpenAPI 3 officiel
@@ -127,29 +155,38 @@ hotelbooking/
 │   └── src/main/
 │       ├── proto/room.proto            # Contrat gRPC pour génération client
 │       ├── resources/
-│       │   ├── application.yml         # Config client gRPC (retry, deadline) + Resilience4j
+│       │   ├── application.yml         # Client gRPC, Kafka, JWT, Resilience4j
 │       │   ├── xsd/billing.xsd         # Contrat SOAP pour génération WebServiceTemplate
-│       │   └── db/migration/V1__init_reservations.sql
-│       └── java/tn/hotel/reservation/  # Contrôleurs REST, services métier, clients gRPC & SOAP
+│       │   └── db/migration/           # V1__init_reservations, V2__innovations, V3__auth_users
+│       └── java/tn/hotel/reservation/  # auth, client, controller, events, invoicing, service, waitlist
 ├── room-service/
 │   ├── Dockerfile
 │   ├── pom.xml
 │   └── src/main/
-│       ├── proto/room.proto            # Contrat gRPC (CheckAvailability & StreamAvailableRooms)
+│       ├── proto/room.proto            # Contrat gRPC (disponibilité, recommandation, occupation)
 │       ├── resources/
+│       │   ├── application.yml         # Configuration pricing & recommendation
+│       │   └── db/migration/           # V1__init_rooms, V2__room_attributes
+│       └── java/tn/hotel/room/         # pricing, recommendation, service (gRPC), entity, repository
+├── billing-service/
+│   ├── Dockerfile
+│   ├── pom.xml
+│   └── src/main/
+│       ├── resources/
+│       │   ├── xsd/billing.xsd         # Schéma XML contrat-first (types Invoice, Fault)
+│       │   ├── wsdl/billing.wsdl       # Contrat WSDL officiel avec SOAP Fault
 │       │   ├── application.yml
-│       │   └── db/migration/V1__init_rooms.sql # Seed des chambres (101, 102, 201, 301...)
-│       └── java/tn/hotel/room/         # RoomGrpcService, JPA Entities & Repositories
-└── billing-service/
+│       │   └── db/migration/           # V1__init_invoices, V2__increase_invoice_id_length, V3__unique_invoice_per_reservation
+│       └── java/tn/hotel/billing/      # Endpoint Spring-WS, gestion SOAP Faults
+└── dashboard-service/
     ├── Dockerfile
     ├── pom.xml
     └── src/main/
+        ├── proto/room.proto            # Contrat gRPC (GetOccupancy)
         ├── resources/
-        │   ├── xsd/billing.xsd         # Schéma XML contrat-first (types Invoice, Fault)
-        │   ├── wsdl/billing.wsdl       # Contrat WSDL officiel avec SOAP Fault
         │   ├── application.yml
-        │   └── db/migration/V1__init_invoices.sql
-        └── java/tn/hotel/billing/      # Endpoint Spring-WS, gestion SOAP Faults
+        │   └── static/index.html       # Interface de supervision temps réel autonome
+        └── java/tn/hotel/dashboard/    # SSE, listener Kafka, clients REST/gRPC, ServiceTokenProvider
 ```
 
 ---
@@ -161,7 +198,11 @@ Le fichier `.env` local n'est pas versionné. Créez-le depuis le modèle, puis 
 ```powershell
 Copy-Item .env.example .env
 ```
-Dans `.env`, configurez `JWT_SECRET` avec une valeur privée d'au moins 32 caractères, ainsi que `AUTH_ADMIN_PASSWORD`, `AUTH_RECEPTION_PASSWORD` et `AUTH_DEMO_CLIENT_PASSWORD`. Sans mot de passe, le backend ne crée pas le compte correspondant. Les identifiants sont `admin`, `reception` et `foulen@example.tn` ; le formulaire React propose de préremplir ces identifiants. Le bootstrap ne crée que les comptes absents et ne remplace pas le mot de passe d'un compte déjà présent.
+Dans `.env`, configurez `JWT_SECRET` avec une valeur privée d'au moins 32 caractères, ainsi que `AUTH_ADMIN_PASSWORD`, `AUTH_RECEPTION_PASSWORD` et `AUTH_DEMO_CLIENT_PASSWORD`. Sans mot de passe, le backend ne crée pas le compte correspondant. Les identifiants par défaut sont `admin`, `reception` et `foulen@example.tn` (à saisir manuellement dans la fenêtre de connexion Lumière). Le bootstrap ne crée que les comptes absents et ne remplace pas le mot de passe d'un compte déjà présent.
+
+Variables optionnelles prises en charge par `docker-compose.yml` :
+- `JWT_TTL_MINUTES` (défaut : `120`) — durée de validité des jetons JWT.
+- `WAITLIST_OFFER_TTL_SECONDS` (défaut : `900`) — durée d'expiration d'une offre de liste d'attente.
 
 Les autres variables du modèle règlent les bases PostgreSQL et MySQL. Les valeurs `change-me` conviennent uniquement à un environnement local isolé. Ne déployez pas ces valeurs d'exemple.
 
@@ -171,8 +212,8 @@ Exécutez dans le répertoire du projet :
 mvn clean package -DskipTests      # les Dockerfiles copient les jars de target/
 docker compose up --build
 ```
-Docker Compose construira les cinq services backend et le frontend React, puis démarrera l'ensemble des conteneurs avec vérification des *healthchecks* :
-- **Frontend React** sur `http://localhost:3000` (Chakra UI, espace client et personnel)
+Docker Compose construira les cinq services backend et le frontend React (**Lumière**), puis démarrera l'ensemble des 11 conteneurs avec vérification des *healthchecks* :
+- **Frontend React (Lumière)** sur `http://localhost:3000` (vitrine, espace client et espace personnel)
 - `api-gateway` sur `http://localhost:8080`
 - `reservation-service` sur `http://localhost:8081`
 - `room-service` sur `http://localhost:8082` (Actuator) et port `9090` (gRPC)
@@ -309,8 +350,8 @@ Chaque acteur se connecte avec `POST /api/v1/auth/login` (`{"username", "passwor
 | **RECEPTIONNISTE** | compte créé par un admin (`reception` par défaut) | Tous les clients et toutes les réservations, création de clients au comptoir, comptes CLIENT pour un client existant, factures en attente, liste d'attente globale, **dashboard**. |
 | **ADMIN** | `admin` par défaut | Droits du réceptionniste + création des comptes du personnel (`POST /api/v1/auth/users`), liste et activation/désactivation des comptes, endpoints Actuator détaillés. |
 
-- **Public** (sans jeton) : `POST /auth/login`, `POST /auth/register`, `GET /rooms/available`, `GET /rooms/recommendations` (sans `clientId`), Swagger UI, `/actuator/health`.
-- **Connexion frontend** : `http://localhost:3000`. Les clients peuvent s'inscrire et gérer leurs séjours ; les comptes réceptionniste et admin accèdent aux fonctions de gestion après connexion.
+- **Public** (sans jeton) : vitrine Lumière (`/`), `POST /auth/login`, `POST /auth/register`, `GET /rooms/available`, `GET /rooms/recommendations` (sans `clientId`), Swagger UI, `/actuator/health`.
+- **Connexion frontend** : `http://localhost:3000`. Les clients peuvent s'inscrire et gérer leurs séjours ; les comptes réceptionniste et admin accèdent aux fonctions de gestion et au tableau de bord après connexion.
 - **Comptes par défaut** : créés au démarrage par `AuthBootstrap` s'ils n'existent pas (`admin`, `reception`, et `foulen@example.tn` pour le client de démonstration). Les mots de passe sont lus dans `.env` (`AUTH_ADMIN_PASSWORD`, `AUTH_RECEPTION_PASSWORD`, `AUTH_DEMO_CLIENT_PASSWORD`) ; une valeur vide désactive la création.
 - **Secret partagé** : `JWT_SECRET` (au moins 32 octets) est utilisé par `reservation-service` (émission et vérification), `api-gateway` (accès au dashboard) et `dashboard-service`, qui signe un jeton de service RECEPTIONNISTE pour ses appels internes.
 - **Swagger UI** : bouton *Authorize*, puis coller le jeton renvoyé par `/auth/login`.
@@ -380,7 +421,7 @@ chmod +x ./test-scenario.sh
 6. **Récupération de la facture générée** (`REST -> SOAP getInvoice`).
 7. **Consultation du tableau des réservations du client**.
 8. **Annulation de la réservation** (`CONFIRMEE -> ANNULEE`).
-9. **Test d'une transition interdite** : tentative de modification d'une réservation annulée $\rightarrow$ validation de la réponse HTTP **409 Conflict**.
+9. **Test d'une transition interdite** : tentative de modification d'une réservation annulée → validation de la réponse HTTP **409 Conflict**.
 
 ---
 
@@ -388,6 +429,7 @@ chmod +x ./test-scenario.sh
 
 | Module / Outil | URL / Port | Description |
 | :--- | :--- | :--- |
+| **Application React (Lumière)** | `http://localhost:3000` | Vitrine, recherche, réservations, recommandations, liste d’attente, facturation, clients, équipe et tableau de bord |
 | **API Gateway** | `http://localhost:8080/api/v1` | Point d'entrée unique de toutes les requêtes |
 | **Swagger UI (OpenAPI)** | `http://localhost:8081/swagger-ui.html` | Documentation interactive de l'API REST |
 | **OpenAPI Spec (JSON)** | `http://localhost:8081/v3/api-docs` | Spécification OpenAPI 3 brute |
@@ -396,10 +438,10 @@ chmod +x ./test-scenario.sh
 | **Actuator Reservation**| `http://localhost:8081/actuator/health` | Santé, métriques et statut du Circuit Breaker |
 | **Actuator Room** | `http://localhost:8082/actuator/health` | État de santé de Room Service |
 | **Actuator Billing** | `http://localhost:8083/actuator/health` | État de santé de Billing Service |
+| **Actuator Dashboard** | `http://localhost:8084/dashboard/actuator/health` | État de santé de Dashboard Service |
 | **Serveur gRPC Room** | `localhost:9090` | Endpoint binaire gRPC Protobuf |
-| **Application React** | `http://localhost:3000` | Connexion, inscription, réservations, chambres, liste d’attente et gestion du personnel |
-| **Dashboard temps réel** | Via l’application React (`http://localhost:3000`) | Réservé au personnel. Occupation en direct (SSE `/dashboard/stream`, JSON `/dashboard/api/snapshot`) |
-| **Factures en attente** | `http://localhost:8080/api/v1/invoices/pending` | File EN_ATTENTE + état du circuit breaker |
+| **Dashboard temps réel** | `http://localhost:8080/dashboard/` (ou `http://localhost:3000` pour le personnel) | Occupation en direct (SSE `/dashboard/stream`, JSON `/dashboard/api/snapshot`) |
+| **Factures en attente** | `http://localhost:8080/api/v1/invoices/pending` | File `EN_ATTENTE` + état du circuit breaker |
 | **Kafka (hôte)** | `localhost:9094` | Topic `hotel.events` (événements métier) |
 
 ---
@@ -413,7 +455,7 @@ Tous les événements métier passent par un **outbox transactionnel** (`outbox_
 - Le calcul est transparent et configurable : section `pricing:` de `room-service/application.yml`. La variation totale est bornée par un garde-fou (−20 % / +25 %).
 - Les réponses affichent le prix initial, le prix ajusté et la liste des raisons, par exemple `GET /api/v1/rooms/available` (champ `pricing`).
 - Le devis est **figé dans la réservation** (`basePricePerNight`, `pricePerNight`, `pricing`). Une réservation confirmée ne peut plus être modifiée, donc jamais re-tarifée.
-- Tests unitaires : `PricingEngineTest` (14 tests) et `BusinessRulesTest`.
+- Tests unitaires : `PricingEngineTest` et `BusinessRulesTest`.
 
 ### 2. Liste d'attente intelligente avec Kafka (reservation-service)
 - `POST /api/v1/waitlist` `{clientId, roomType?, minCapacity?, checkIn, checkOut, contactEmail?, contactPhone?}`. L'appel répond `409` s'il reste une chambre libre ou si l'inscription existe déjà.
@@ -429,7 +471,7 @@ Tous les événements métier passent par un **outbox transactionnel** (`outbox_
 - Un critère non renseigné est exclu et le score est renormalisé. Chaque chambre a un détail par critère et un résumé, par exemple « r-201 : 93/100 — Dans le budget… ; Vue mer comme demandé… ».
 
 ### 4. Dashboard d'occupation en temps réel (dashboard-service)
-- `http://localhost:8080/dashboard/` affiche le total, les chambres disponibles, occupées et réservées, le taux d'occupation, l'évolution des disponibilités sur 14 nuits, l'occupation par catégorie, les réservations récentes, la liste d'attente, les factures en attente et le flux d'événements.
+- `http://localhost:8080/dashboard/` (et la vue **Tableau de bord** dans l'application React pour le personnel) affiche le total, les chambres disponibles, occupées et réservées, le taux d'occupation, l'évolution des disponibilités sur 14 nuits, l'occupation par catégorie, les réservations récentes, la liste d'attente, les factures en attente et le flux d'événements.
 - Les données sont réelles : l'occupation vient de room-service (gRPC `GetOccupancy`), le reste de reservation-service.
 - Chaque événement Kafka déclenche un recalcul, poussé aux navigateurs en **SSE**. Si une source tombe, la dernière valeur réelle reste affichée avec un bandeau d'alerte : aucune donnée inventée.
 
@@ -452,26 +494,26 @@ Le script arrête billing-service, confirme deux réservations (réponse sans er
 Pour observer le flux : `docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic hotel.events --from-beginning --property print.key=true`.
 
 ### Accès par interface ou par API
-| Fonctionnalité | Interface graphique | API uniquement |
-| :--- | :--- | :--- |
-| Occupation en temps réel, disponibilités, réservations récentes, flux d'événements | ✅ Dashboard `http://localhost:8080/dashboard/` | |
-| Suivi de la liste d'attente (nombre en attente / propositions) et des factures en attente + circuit breaker | ✅ Dashboard (lecture seule) | |
-| Tarification dynamique (devis, raisons) | Visible dans le tableau des réservations du dashboard (prix initial → ajusté) | ✅ `GET /rooms/available`, réservation |
-| Recommandation | | ✅ `GET /rooms/recommendations` (ou Swagger UI) |
-| Inscription / acceptation / refus sur la liste d'attente | | ✅ `/waitlist…` (ou Swagger UI) |
-| Clients, réservations, confirmation, facture | | ✅ REST via la gateway (ou Swagger UI `http://localhost:8081/swagger-ui.html`) |
-
-Le dashboard est une interface de **supervision** en lecture seule. Les actions métier passent par l'API REST : Swagger UI permet de les exécuter depuis un navigateur.
+| Fonctionnalité | Frontend React (`:3000`) | Dashboard autonome (`:8080/dashboard/`) | API REST / Swagger |
+| :--- | :---: | :---: | :---: |
+| Vitrine, recherche & disponibilités | ✅ `Destinations & Séjours` / `Chambres & Suites` | — | ✅ `GET /rooms/available` |
+| Tarification dynamique (devis, raisons) | ✅ Affichée dans les résultats et réservations | ✅ Prix initial → ajusté | ✅ `GET /rooms/available`, réservations |
+| Recommandations explicables | ✅ Bouton *Nos recommandations* | — | ✅ `GET /rooms/recommendations` |
+| Clients, réservations, confirmation, facture | ✅ `Clients`, `Mes séjours` / `Réservations` | Lecture seule | ✅ `/clients`, `/reservations` |
+| Liste d'attente (inscription, offres, suivi) | ✅ `Liste d’attente` | Compteurs (lecture seule) | ✅ `/waitlist…` |
+| Factures en attente & état du circuit SOAP | ✅ `Facturation` (personnel) | Compteur + état circuit | ✅ `GET /invoices/pending` |
+| Occupation temps réel & flux d'événements SSE | ✅ `Tableau de bord` (personnel) | ✅ Supervision complète | ✅ `/dashboard/api/snapshot`, `/dashboard/stream` |
+| Gestion des comptes & rôles | ✅ `Équipe` (admin), `Mon compte` | — | ✅ `/auth/users`, `/auth/me` |
 
 ### Démonstration pas à pas (sans redémarrer la stack)
-Toutes les commandes passent par la gateway `http://localhost:8080/api/v1`. Ouvrez le dashboard à côté pour suivre les effets en direct.
+Toutes les actions sont accessibles depuis l'interface **Lumière** (`http://localhost:3000`) ou via la gateway `http://localhost:8080/api/v1`. Ouvrez le tableau de bord à côté pour suivre les effets en direct.
 
 1. **Tarification dynamique** : `GET /rooms/available?checkIn=2028-07-14&checkOut=2028-07-17`. Le champ `pricing` affiche la haute saison, le week-end, l'occupation, etc. En février, la basse saison et la réservation anticipée font baisser le prix. Une réservation garde son devis (`basePricePerNight`, `pricePerNight`, `pricing`), et une réservation confirmée ne peut plus être modifiée (409).
-2. **Recommandation** : `GET /rooms/recommendations?checkIn=…&checkOut=…&guests=2&budget=150&view=MER&amenities=WIFI&amenities=BALCON&clientId=<id>`. La réponse donne un score sur 100 et un détail par critère.
+2. **Recommandation** : bouton *Nos recommandations* sur `Chambres & Suites`, ou `GET /rooms/recommendations?checkIn=…&checkOut=…&guests=2&budget=150&view=MER&amenities=WIFI&amenities=BALCON&clientId=<id>`. La réponse donne un score sur 100 et un détail par critère.
 3. **Liste d'attente** :
    - Réservez toutes les suites d'une période (`type=SUITE`).
-   - Inscrivez deux ou trois clients avec `POST /waitlist`. Un client ayant 2 séjours confirmés passe ARGENT et devient prioritaire.
-   - Annulez une suite avec `DELETE /reservations/{id}`. En 1 s environ, `GET /waitlist/{entryId}` montre la proposition (`currentOffer`).
+   - Inscrivez deux ou trois clients depuis la page `Liste d’attente` ou `POST /waitlist`. Un client ayant 2 séjours confirmés passe ARGENT et devient prioritaire.
+   - Annulez une suite avec `DELETE /reservations/{id}` (ou depuis `Réservations`). En 1 s environ, `GET /waitlist/{entryId}` montre la proposition (`currentOffer`).
    - `…/decline` fait passer la proposition au suivant ; `…/accept` crée la réservation.
    - Une proposition expire après `WAITLIST_OFFER_TTL_SECONDS` (900 s). Pour une démo rapide, redémarrez **uniquement** reservation-service avec une valeur courte : `$env:WAITLIST_OFFER_TTL_SECONDS=30; docker compose up -d --no-deps reservation-service` (PowerShell). Remettez ensuite la valeur par défaut avec `Remove-Item Env:WAITLIST_OFFER_TTL_SECONDS` puis la même commande.
 4. **Dashboard** : créez ou annulez une réservation pour ce soir. Le taux d'occupation, les tuiles et le flux d'événements changent sans recharger la page (SSE).
